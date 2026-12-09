@@ -41,6 +41,7 @@ import {
   saveFuncionario,
   listMateriais,
   saveMaterial,
+  deleteMaterial,
   listMovimentacoes,
   registrarMovimentacao,
   listNotasSaida,
@@ -1232,6 +1233,12 @@ function renderEstoqueView(container) {
         if (mat) openMaterialModal(mat);
       });
     });
+    container.querySelectorAll('[data-delete-material]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mat = state.materiais.find((m) => m.id === btn.dataset.deleteMaterial);
+        if (mat) handleDeleteMaterial(mat);
+      });
+    });
   } else {
     const search = document.getElementById('filter-entradas-search');
     search.addEventListener('input', (e) => {
@@ -1255,6 +1262,7 @@ function renderEstoqueView(container) {
 function renderMateriaisTableMarkup() {
   const query = state.filters.estoqueSearch.trim().toLowerCase();
   const statusFilter = state.filters.estoqueStatus;
+  const canDelete = hasPermission(state.user.cargo, 'deleteRecords');
 
   const filtered = state.materiais.filter((m) => {
     const qty = Number(m.quantidade_atual) || 0;
@@ -1368,6 +1376,21 @@ function renderMateriaisTableMarkup() {
                     >
                       ${ICONS.edit}
                     </button>
+                    ${
+                      canDelete
+                        ? `
+                      <button
+                        type="button"
+                        class="icon-btn icon-btn--danger"
+                        data-delete-material="${escapeHtml(m.id)}"
+                        title="Apagar material do estoque"
+                        aria-label="Apagar material"
+                      >
+                        ${ICONS.trash}
+                      </button>
+                    `
+                        : ''
+                    }
                   </div>
                 </td>
               </tr>
@@ -2889,6 +2912,54 @@ function openMaterialModal(existing = null) {
           feedback.textContent = err.message || 'Erro ao salvar material.';
           submit.disabled = false;
           submit.textContent = isEdit ? 'Salvar Alterações' : 'Cadastrar Material';
+        }
+      });
+    },
+  });
+}
+
+function handleDeleteMaterial(material) {
+  if (!material) return;
+
+  openModal({
+    title: 'Apagar material do estoque?',
+    subtitle: 'Esta ação remove o cadastro e o histórico de entradas deste item.',
+    size: 'sm',
+    bodyHtml: `
+      <p class="confirm-text">
+        Tem certeza que deseja apagar <strong>${escapeHtml(material.nome)}</strong>${
+      material.codigo ? ` (<code class="mono">${escapeHtml(material.codigo)}</code>)` : ''
+    }?<br />
+        Saldo atual: <strong class="mono">${escapeHtml(
+          formatNumber(material.quantidade_atual)
+        )} ${escapeHtml(material.unidade || 'un')}</strong>.
+      </p>
+      <div id="mat-del-feedback" class="form-feedback"></div>
+      <div class="modal__footer">
+        <button type="button" class="btn btn--secondary" id="mat-del-cancel">Cancelar</button>
+        <button type="button" class="btn btn--danger" id="mat-del-confirm">Sim, Apagar</button>
+      </div>
+    `,
+    onMount(modal) {
+      modal.querySelector('#mat-del-cancel').addEventListener('click', () => closeModal());
+      modal.querySelector('#mat-del-confirm').addEventListener('click', async () => {
+        const btn = modal.querySelector('#mat-del-confirm');
+        const feedback = modal.querySelector('#mat-del-feedback');
+        feedback.className = 'form-feedback';
+        feedback.textContent = '';
+
+        btn.disabled = true;
+        btn.textContent = 'Apagando...';
+        try {
+          await deleteMaterial(material.id);
+          closeModal();
+          showToast(`Material "${material.nome}" apagado do estoque.`, 'success');
+          await refreshDataAndRender(true);
+        } catch (err) {
+          feedback.className = 'form-feedback form-feedback--error';
+          feedback.textContent = err.message || 'Não foi possível apagar o material.';
+          btn.disabled = false;
+          btn.textContent = 'Sim, Apagar';
         }
       });
     },

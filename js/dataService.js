@@ -763,6 +763,100 @@ export async function saveMaterial(payload, id = null) {
   return data;
 }
 
+export async function deleteMaterial(materialId) {
+  if (!materialId) throw new Error('Material inválido.');
+
+  if (currentMode === 'demo') {
+    const current = getDemoSessionUser();
+    if (!current || !isAppAdmin(current.cargo)) {
+      throw new Error('Apenas o Admin do app pode apagar materiais do estoque.');
+    }
+    const db = loadDemoDb();
+    const linkedNotas = (db.saidas || []).filter((n) =>
+      (n.itens || []).some((i) => i.material_id === materialId)
+    );
+    if (linkedNotas.length > 0) {
+      const nums = linkedNotas
+        .map((n) => `#${String(n.numero || 0).padStart(4, '0')}`)
+        .join(', ');
+      throw new Error(
+        `Este material está vinculado às Notas de Saída (${nums}). Edite ou apague essas notas antes de excluir o item.`
+      );
+    }
+
+    db.movimentacoes = (db.movimentacoes || []).filter(
+      (m) => m.material_id !== materialId
+    );
+    db.materiais = (db.materiais || []).filter((m) => m.id !== materialId);
+    saveDemoDb(db);
+    return;
+  }
+
+  // Verifica se o material está vinculado a alguma Nota de Saída
+  const { data: linkedSaidaItens, error: saidaCheckErr } = await supabaseClient
+    .from('saida_itens')
+    .select('saida_id, saida:saidas ( numero )')
+    .eq('material_id', materialId)
+    .limit(5);
+
+  if (!saidaCheckErr && Array.isArray(linkedSaidaItens) && linkedSaidaItens.length > 0) {
+    const uniqueNums = [
+      ...new Set(
+        linkedSaidaItens
+          .map((row) =>
+            row.saida && row.saida.numero
+              ? `#${String(row.saida.numero).padStart(4, '0')}`
+              : null
+          )
+          .filter(Boolean)
+      ),
+    ];
+    const refText = uniqueNums.length > 0 ? ` (${uniqueNums.join(', ')})` : '';
+    throw new Error(
+      `Não é possível apagar este material porque ele consta em Notas de Saída${refText}. Remova-o dessas notas (ou estorne-as) primeiro.`
+    );
+  }
+
+  // Verifica saídas legadas em movimentacoes, caso existam
+  const { data: legacySaidas } = await supabaseClient
+    .from('movimentacoes')
+    .select('id')
+    .eq('material_id', materialId)
+    .eq('tipo', 'saida')
+    .limit(1);
+
+  if (Array.isArray(legacySaidas) && legacySaidas.length > 0) {
+    throw new Error(
+      'Não é possível apagar este material porque ele possui saídas registradas no histórico.'
+    );
+  }
+
+  // Remove entradas vinculadas ao material (ex: estoque inicial) antes de apagar o item
+  const { error: movDelErr } = await supabaseClient
+    .from('movimentacoes')
+    .delete()
+    .eq('material_id', materialId)
+    .eq('tipo', 'entrada');
+
+  if (movDelErr) {
+    throw new Error(translateSupabaseError(movDelErr));
+  }
+
+  const { error: matDelErr } = await supabaseClient
+    .from('materiais')
+    .delete()
+    .eq('id', materialId);
+
+  if (matDelErr) {
+    if (matDelErr.code === '23503') {
+      throw new Error(
+        'Este material ainda está vinculado a movimentações ou notas de saída e não pode ser apagado.'
+      );
+    }
+    throw new Error(translateSupabaseError(matDelErr));
+  }
+}
+
 // ============================================================================
 // MOVIMENTAÇÕES (ENTRADAS E SAÍDAS)
 // ============================================================================
