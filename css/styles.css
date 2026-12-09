@@ -165,8 +165,11 @@ code {
   display: flex;
   flex-direction: column;
   padding: 12px 10px;
-  transition: width var(--transition-base), transform var(--transition-base),
-    background-color var(--transition-base), border-color var(--transition-base);
+  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color var(--transition-base),
+    border-color var(--transition-base);
+  will-change: width, transform;
   overflow: visible;
 }
 
@@ -184,7 +187,7 @@ code {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 0 13px;
+  padding: 0 15px;
   border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: transparent;
@@ -204,14 +207,19 @@ code {
   letter-spacing: -0.02em;
   white-space: nowrap;
   opacity: 0;
-  width: 0;
+  max-width: 0;
+  transform: translateX(-6px);
   overflow: hidden;
-  transition: opacity var(--transition-fast);
+  pointer-events: none;
+  transition: opacity 180ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    max-width 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .app-shell--expanded .sidenav__brand-text {
   opacity: 1;
-  width: auto;
+  max-width: 170px;
+  transform: translateX(0);
+  pointer-events: auto;
 }
 
 .sidenav__nav {
@@ -227,7 +235,7 @@ code {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 0 13px;
+  padding: 0 15px;
   border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: transparent;
@@ -273,13 +281,18 @@ code {
   white-space: nowrap;
   overflow: hidden;
   opacity: 0;
-  width: 0;
-  transition: opacity var(--transition-fast);
+  max-width: 0;
+  transform: translateX(-6px);
+  pointer-events: none;
+  transition: opacity 180ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    max-width 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .app-shell--expanded .sidenav__label {
   opacity: 1;
-  width: auto;
+  max-width: 170px;
+  transform: translateX(0);
+  pointer-events: auto;
 }
 
 /* Tooltips quando a Side Nav está recolhida */
@@ -318,34 +331,33 @@ code {
 .sidenav__user {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 0;
-  padding: 6px 0;
-  border-radius: var(--radius-md);
-  min-height: 46px;
-}
-
-.app-shell--expanded .sidenav__user {
   justify-content: flex-start;
   gap: 10px;
-  padding: 6px;
+  padding: 6px 9px;
+  border-radius: var(--radius-md);
+  min-height: 46px;
+  overflow: hidden;
 }
 
 .sidenav__user-info {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  flex: 0 0 0;
+  flex: 1;
   opacity: 0;
-  width: 0;
+  max-width: 0;
+  transform: translateX(-6px);
   overflow: hidden;
-  transition: opacity var(--transition-fast);
+  pointer-events: none;
+  transition: opacity 180ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    max-width 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .app-shell--expanded .sidenav__user-info {
-  flex: 1;
   opacity: 1;
-  width: auto;
+  max-width: 150px;
+  transform: translateX(0);
+  pointer-events: auto;
 }
 
 .sidenav__user-name {
@@ -366,11 +378,19 @@ code {
 }
 
 .icon-btn.sidenav__logout {
-  display: none;
+  opacity: 0;
+  max-width: 0;
+  padding: 0;
+  overflow: hidden;
+  pointer-events: none;
+  flex-shrink: 0;
+  transition: opacity 160ms ease, max-width 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .app-shell--expanded .icon-btn.sidenav__logout {
-  display: inline-flex;
+  opacity: 1;
+  max-width: 34px;
+  pointer-events: auto;
 }
 
 .app-workspace {
@@ -379,7 +399,7 @@ code {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  transition: margin-left var(--transition-base);
+  transition: margin-left 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .app-shell--expanded .app-workspace {
@@ -1495,10 +1515,21 @@ code {
   align-items: center;
   justify-content: center;
   padding: 16px;
+  opacity: 0;
+  transition: opacity 150ms ease;
 }
 
 .modal-overlay--open {
   display: flex;
+}
+
+.modal-overlay--visible {
+  opacity: 1;
+}
+
+.modal-overlay--closing {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .modal {
@@ -1510,22 +1541,28 @@ code {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
-  animation: modalIn 170ms cubic-bezier(0.2, 0, 0, 1);
+  transform-origin: center center;
+  transform: scale(0.86) translateY(6px);
+  opacity: 0;
+  will-change: transform, opacity;
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 150ms ease;
+}
+
+.modal-overlay--visible .modal {
+  transform: scale(1) translateY(0);
+  opacity: 1;
+}
+
+.modal-overlay--closing .modal {
+  transform: scale(0.88) translateY(4px);
+  opacity: 0;
+  transition: transform 140ms cubic-bezier(0.4, 0, 1, 1),
+    opacity 130ms ease;
 }
 
 .modal--sm {
   max-width: 420px;
-}
-
-@keyframes modalIn {
-  from {
-    opacity: 0;
-    transform: translateY(8px) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
 }
 
 .modal__header {
@@ -1650,33 +1687,35 @@ code {
   .sidenav__label,
   .sidenav__user-info {
     opacity: 1;
-    width: auto;
-  }
-
-  .sidenav__user-info {
-    flex: 1;
-  }
-
-  .sidenav__user {
-    justify-content: flex-start;
-    gap: 10px;
-    padding: 6px;
+    max-width: none;
+    transform: none;
+    pointer-events: auto;
   }
 
   .icon-btn.sidenav__logout {
-    display: inline-flex;
+    opacity: 1;
+    max-width: 34px;
+    pointer-events: auto;
   }
 
   .app-shell--mobile-open .sidenav {
     transform: translateX(0);
   }
 
-  .app-shell--mobile-open .mobile-backdrop {
+  .mobile-backdrop {
     display: block;
     position: fixed;
     inset: 0;
     z-index: 35;
     background: rgba(9, 13, 20, 0.5);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 240ms ease;
+  }
+
+  .app-shell--mobile-open .mobile-backdrop {
+    opacity: 1;
+    pointer-events: auto;
   }
 
   .app-workspace,

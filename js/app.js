@@ -97,12 +97,49 @@ function parseRouteFromHash() {
   return valid.includes(hash) ? hash : 'saidas';
 }
 
+function syncSideNavDom() {
+  const shell = document.querySelector('.app-shell');
+  if (!shell) return;
+
+  shell.classList.toggle('app-shell--expanded', state.sidenavExpanded);
+  shell.classList.toggle('app-shell--mobile-open', state.mobileNavOpen);
+
+  const toggleBtn = document.getElementById('sidenav-toggle');
+  if (toggleBtn) {
+    const expanded = window.innerWidth < 768 ? state.mobileNavOpen : state.sidenavExpanded;
+    toggleBtn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    toggleBtn.setAttribute(
+      'aria-label',
+      expanded ? 'Recolher menu lateral' : 'Expandir menu lateral'
+    );
+    toggleBtn.setAttribute(
+      'data-tooltip',
+      expanded ? 'Recolher menu' : 'Expandir menu'
+    );
+  }
+}
+
 function navigateTo(route) {
   state.route = route;
   state.mobileNavOpen = false;
   if (window.location.hash !== `#${route}`) {
     window.location.hash = `#${route}`;
   }
+
+  const shell = document.querySelector('.app-shell');
+  if (shell && state.user) {
+    syncSideNavDom();
+    document.querySelectorAll('.sidenav__item[data-route]').forEach((btn) => {
+      const isActive = btn.dataset.route === route;
+      btn.classList.toggle('sidenav__item--active', isActive);
+      btn.setAttribute('aria-current', isActive ? 'page' : 'false');
+    });
+    const mobileTitle = document.querySelector('.mobile-topbar__title');
+    if (mobileTitle) mobileTitle.textContent = getRouteTitle(route);
+    renderMainView();
+    return;
+  }
+
   renderApp();
 }
 
@@ -350,7 +387,7 @@ function bindShellEvents() {
         state.sidenavExpanded = !state.sidenavExpanded;
         localStorage.setItem(SIDENAV_EXPANDED_KEY, String(state.sidenavExpanded));
       }
-      renderApp();
+      syncSideNavDom();
     });
   }
 
@@ -358,7 +395,7 @@ function bindShellEvents() {
   if (mobileBtn) {
     mobileBtn.addEventListener('click', () => {
       state.mobileNavOpen = true;
-      renderApp();
+      syncSideNavDom();
     });
   }
 
@@ -366,7 +403,7 @@ function bindShellEvents() {
   if (backdrop) {
     backdrop.addEventListener('click', () => {
       state.mobileNavOpen = false;
-      renderApp();
+      syncSideNavDom();
     });
   }
 

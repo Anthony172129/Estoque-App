@@ -99,13 +99,22 @@ export function showToast(message, type = 'info') {
 }
 
 let activeModalCleanup = null;
+let modalCloseTimer = null;
 
 export function openModal({ title, subtitle = '', bodyHtml, size = 'md', onMount }) {
-  closeModal();
-
   const overlay = document.getElementById('modal-overlay');
   if (!overlay) return;
 
+  if (modalCloseTimer) {
+    clearTimeout(modalCloseTimer);
+    modalCloseTimer = null;
+  }
+  if (activeModalCleanup) {
+    activeModalCleanup();
+    activeModalCleanup = null;
+  }
+
+  overlay.classList.remove('modal-overlay--closing', 'modal-overlay--visible');
   overlay.innerHTML = `
     <div class="modal modal--${size}" role="dialog" aria-modal="true" aria-labelledby="modal-title">
       <div class="modal__header">
@@ -130,6 +139,10 @@ export function openModal({ title, subtitle = '', bodyHtml, size = 'md', onMount
   overlay.classList.add('modal-overlay--open');
   document.body.classList.add('no-scroll');
 
+  // Força reflow para disparar a transição de crescimento suavemente do estado inicial
+  void overlay.offsetWidth;
+  overlay.classList.add('modal-overlay--visible');
+
   const handleKeydown = (e) => {
     if (e.key === 'Escape') closeModal();
   };
@@ -141,7 +154,7 @@ export function openModal({ title, subtitle = '', bodyHtml, size = 'md', onMount
   overlay.addEventListener('click', handleOverlayClick);
 
   const closeBtn = overlay.querySelector('#modal-close-btn');
-  if (closeBtn) closeBtn.addEventListener('click', closeModal);
+  if (closeBtn) closeBtn.addEventListener('click', () => closeModal());
 
   activeModalCleanup = () => {
     document.removeEventListener('keydown', handleKeydown);
@@ -153,14 +166,36 @@ export function openModal({ title, subtitle = '', bodyHtml, size = 'md', onMount
   }
 }
 
-export function closeModal() {
+export function closeModal(immediate = false) {
   const overlay = document.getElementById('modal-overlay');
   if (!overlay) return;
+
+  if (modalCloseTimer) {
+    clearTimeout(modalCloseTimer);
+    modalCloseTimer = null;
+  }
   if (activeModalCleanup) {
     activeModalCleanup();
     activeModalCleanup = null;
   }
-  overlay.classList.remove('modal-overlay--open');
-  overlay.innerHTML = '';
-  document.body.classList.remove('no-scroll');
+
+  const finalize = () => {
+    overlay.classList.remove(
+      'modal-overlay--open',
+      'modal-overlay--visible',
+      'modal-overlay--closing'
+    );
+    overlay.innerHTML = '';
+    document.body.classList.remove('no-scroll');
+    modalCloseTimer = null;
+  };
+
+  if (immediate === true || !overlay.classList.contains('modal-overlay--open')) {
+    finalize();
+    return;
+  }
+
+  overlay.classList.remove('modal-overlay--visible');
+  overlay.classList.add('modal-overlay--closing');
+  modalCloseTimer = setTimeout(finalize, 160);
 }
