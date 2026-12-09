@@ -436,10 +436,13 @@ export async function signUp({ nome, email, password }) {
     throw new Error('Conecte o Supabase ou ative o Modo Demonstração para criar conta.');
   }
 
+  const emailRedirectTo = new URL('./', window.location.href).href;
+
   const { data, error } = await supabaseClient.auth.signUp({
     email: cleanEmail,
     password,
     options: {
+      emailRedirectTo,
       data: {
         nome: cleanNome,
       },
@@ -457,6 +460,27 @@ export async function signUp({ nome, email, password }) {
 
   const profile = await fetchProfileForAuthUser(data.user);
   return { user: profile, needsEmailConfirmation: false };
+}
+
+export function onAuthChange(callback) {
+  if (currentMode !== 'supabase' || !supabaseClient) {
+    return () => {};
+  }
+  const {
+    data: { subscription },
+  } = supabaseClient.auth.onAuthStateChange(async (event, session) => {
+    if (event === 'SIGNED_IN' && session && session.user) {
+      try {
+        const profile = await fetchProfileForAuthUser(session.user);
+        callback(event, profile);
+      } catch {
+        callback(event, null);
+      }
+    } else if (event === 'SIGNED_OUT') {
+      callback(event, null);
+    }
+  });
+  return () => subscription.unsubscribe();
 }
 
 export async function signOut() {

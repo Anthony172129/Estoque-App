@@ -31,6 +31,7 @@ import {
   disableDemoMode,
   resetDemoData,
   getCurrentUser,
+  onAuthChange,
   signIn,
   signUp,
   signOut,
@@ -125,6 +126,29 @@ async function bootstrap() {
 
   try {
     initDataService();
+
+    // Detecta retorno automático do link de verificação por e-mail do Supabase
+    onAuthChange(async (event, profile) => {
+      if (event === 'SIGNED_IN' && profile && !state.user) {
+        state.user = profile;
+        // Limpa tokens de verificação da URL mantendo o app em #saidas
+        if (
+          window.location.hash.includes('access_token=') ||
+          window.location.search.includes('code=')
+        ) {
+          const cleanUrl = new URL('./', window.location.href).href + '#saidas';
+          window.history.replaceState({}, document.title, cleanUrl);
+        }
+        try {
+          await loadAllData();
+          showToast('Conta verificada! Bem-vindo(a) ao Almoxarifado.', 'success');
+        } catch (err) {
+          showToast(err.message || 'Erro ao carregar dados.', 'error');
+        }
+        renderApp();
+      }
+    });
+
     state.user = await getCurrentUser();
     if (state.user) {
       await loadAllData();
