@@ -868,6 +868,149 @@ export async function registrarMovimentacao({
   return data;
 }
 
+export async function registrarSaidaMultipla({
+  funcionario_id,
+  itens,
+  observacao = null,
+  data_movimentacao = null,
+}) {
+  if (!funcionario_id) {
+    throw new Error('Selecione o funcionário responsável pela saída.');
+  }
+  if (!Array.isArray(itens) || itens.length === 0) {
+    throw new Error('Adicione pelo menos um material na saída.');
+  }
+
+  const normalizedItems = itens.map((item, idx) => {
+    const qty = Number(item.quantidade);
+    if (!item.material_id) {
+      throw new Error(`Selecione o material no item ${idx + 1}.`);
+    }
+    if (!Number.isFinite(qty) || qty <= 0) {
+      throw new Error(`Informe uma quantidade válida no item ${idx + 1}.`);
+    }
+    return {
+      material_id: item.material_id,
+      quantidade: Number(qty.toFixed(2)),
+    };
+  });
+
+  // Agrupa quantidades por material para validar saldo total antes de gravar
+  const totalsByMaterial = new Map();
+  for (const item of normalizedItems) {
+    totalsByMaterial.set(
+      item.material_id,
+      Number(((totalsByMaterial.get(item.material_id) || 0) + item.quantidade).toFixed(2))
+    );
+  }
+
+  const isoDate = data_movimentacao
+    ? new Date(data_movimentacao).toISOString()
+    : new Date().toISOString();
+  const cleanObs = observacao ? observacao.trim() : null;
+
+  if (currentMode === 'demo') {
+    const db = loadDemoDb();
+    const user = getDemoSessionUser();
+    const grupoId = generateId();
+
+    for (const [matId, totalQty] of totalsByMaterial.entries()) {
+      const material = db.materiais.find((m) => m.id === matId);
+      if (!material) throw new Error('Um dos materiais selecionados não foi encontrado.');
+      if (Number(material.quantidade_atual) < totalQty) {
+        throw new Error(
+          `Estoque insuficiente para "${material.nome}". Solicitado: ${totalQty} ${material.unidade}, disponível: ${material.quantidade_atual} ${material.unidade}.`
+        );
+      }
+    }
+
+    for (const [matId, totalQty] of totalsByMaterial.entries()) {
+      const material = db.materiais.find((m) => m.id === matId);
+      material.quantidade_atual = Number(
+        (Number(material.quantidade_atual) - totalQty).toFixed(2)
+      );
+    }
+
+    const created = normalizedItems.map((item) => {
+      const mov = {
+        id: generateId(),
+        tipo: 'saida',
+        material_id: item.material_id,
+        quantidade: item.quantidade,
+        funcionario_id,
+        fornecedor: null,
+        observacao: cleanObs,
+        registrado_por: user ? user.id : null,
+        data_movimentacao: isoDate,
+        grupo_id: grupoId,
+        created_at: new Date().toISOString(),
+      };
+      db.movimentacoes.push(mov);
+      return mov;
+    });
+
+    saveDemoDb(db);
+    return created;
+  }
+
+  // Tenta usar a função RPC atômica (se a migração já tiver sido executada no Supabase)
+  const { data, error } = await supabaseClient.rpc('registrar_saida_multipla', {
+    p_funcionario_id: funcionario_id,
+    p_itens: normalizedItems,
+    p_observacao: cleanObs,
+    p_data_movimentacao: isoDate,
+  });
+
+  if (!error) {
+    return data || [];
+  }
+
+  // Fallback compatível caso o banco ainda esteja só com o schema inicial
+  const errMsg = String(error.message || '').toLowerCase();
+  const isMissingRpc =
+    error.code === 'PGRST202' ||
+    error.code === '42883' ||
+    errMsg.includes('could not find the function') ||
+    errMsg.includes('registrar_saida_multipla');
+
+  if (!isMissingRpc) {
+    throw new Error(translateSupabaseError(error));
+  }
+
+  // Valida saldos atualizados no banco antes de registrar cada item
+  const matIds = Array.from(totalsByMaterial.keys());
+  const { data: freshMaterials, error: matErr } = await supabaseClient
+    .from('materiais')
+    .select('id, nome, unidade, quantidade_atual')
+    .in('id', matIds);
+
+  if (matErr) throw new Error(translateSupabaseError(matErr));
+
+  for (const [matId, totalQty] of totalsByMaterial.entries()) {
+    const material = (freshMaterials || []).find((m) => m.id === matId);
+    if (!material) throw new Error('Um dos materiais selecionados não foi encontrado.');
+    if (Number(material.quantidade_atual) < totalQty) {
+      throw new Error(
+        `Estoque insuficiente para "${material.nome}". Solicitado: ${totalQty} ${material.unidade}, disponível: ${material.quantidade_atual} ${material.unidade}.`
+      );
+    }
+  }
+
+  const results = [];
+  for (const item of normalizedItems) {
+    const mov = await registrarMovimentacao({
+      tipo: 'saida',
+      material_id: item.material_id,
+      quantidade: item.quantidade,
+      funcionario_id,
+      observacao: cleanObs,
+      data_movimentacao: isoDate,
+    });
+    results.push(mov);
+  }
+  return results;
+}
+
 export async function estornarMovimentacao(movimentacaoId) {
   if (currentMode === 'demo') {
     const current = getDemoSessionUser();

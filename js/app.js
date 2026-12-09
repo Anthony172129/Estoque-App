@@ -43,6 +43,7 @@ import {
   saveMaterial,
   listMovimentacoes,
   registrarMovimentacao,
+  registrarSaidaMultipla,
   estornarMovimentacao,
 } from './dataService.js';
 import {
@@ -1820,11 +1821,14 @@ function openMovimentacaoModal(tipo, preselectedMaterialId = '') {
     return;
   }
 
+  if (isSaida) {
+    openSaidaMultiplaModal(availableMateriais, activeFuncionarios, preselectedMaterialId);
+    return;
+  }
+
   openModal({
-    title: isSaida ? 'Registrar Saída de Material' : 'Registrar Entrada de Material',
-    subtitle: isSaida
-      ? 'O saldo será descontado automaticamente do estoque.'
-      : 'O saldo será somado automaticamente ao estoque.',
+    title: 'Registrar Entrada de Material',
+    subtitle: 'O saldo será somado automaticamente ao estoque.',
     bodyHtml: `
       <form id="mov-form" class="form-stack">
         <div class="field">
@@ -1847,11 +1851,6 @@ function openMovimentacaoModal(tipo, preselectedMaterialId = '') {
               )
               .join('')}
           </select>
-          ${
-            isSaida && availableMateriais.length === 0
-              ? '<span class="field__hint field__hint--warn">Todos os materiais estão com saldo zerado. Registre uma entrada em Estoque primeiro.</span>'
-              : ''
-          }
         </div>
 
         <div class="form-row">
@@ -1880,51 +1879,23 @@ function openMovimentacaoModal(tipo, preselectedMaterialId = '') {
           </div>
         </div>
 
-        ${
-          isSaida
-            ? `
-          <div class="field">
-            <label for="mov-funcionario" class="field__label">Funcionário responsável pela retirada *</label>
-            <select id="mov-funcionario" class="input" required>
-              <option value="">Selecione quem retirou o material...</option>
-              ${activeFuncionarios
-                .map(
-                  (f) => `
-                <option value="${escapeHtml(f.id)}">
-                  ${escapeHtml(f.nome)}${f.cargo ? ` (${escapeHtml(f.cargo)})` : ''}
-                </option>
-              `
-                )
-                .join('')}
-            </select>
-          </div>
-        `
-            : `
-          <div class="field">
-            <label for="mov-fornecedor" class="field__label">Fornecedor / Nota Fiscal</label>
-            <input
-              type="text"
-              id="mov-fornecedor"
-              class="input"
-              placeholder="Ex: Distribuidora Silva — NF 1042"
-            />
-          </div>
-        `
-        }
+        <div class="field">
+          <label for="mov-fornecedor" class="field__label">Fornecedor / Nota Fiscal</label>
+          <input
+            type="text"
+            id="mov-fornecedor"
+            class="input"
+            placeholder="Ex: Distribuidora Silva — NF 1042"
+          />
+        </div>
 
         <div class="field">
-          <label for="mov-obs" class="field__label">${
-            isSaida ? 'Destino / Obra / Observação' : 'Observação'
-          }</label>
+          <label for="mov-obs" class="field__label">Observação</label>
           <textarea
             id="mov-obs"
             class="input textarea"
             rows="2"
-            placeholder="${
-              isSaida
-                ? 'Ex: Manutenção linha 2, troca de EPI desgastado...'
-                : 'Ex: Compra mensal, devolução em bom estado...'
-            }"
+            placeholder="Ex: Compra mensal, devolução em bom estado..."
           ></textarea>
         </div>
 
@@ -1932,19 +1903,14 @@ function openMovimentacaoModal(tipo, preselectedMaterialId = '') {
 
         <div class="modal__footer">
           <button type="button" class="btn btn--secondary" id="mov-cancel">Cancelar</button>
-          <button
-            type="submit"
-            class="btn ${isSaida ? 'btn--primary' : 'btn--success'}"
-            id="mov-submit"
-            ${isSaida && availableMateriais.length === 0 ? 'disabled' : ''}
-          >
-            ${isSaida ? 'Confirmar Saída' : 'Confirmar Entrada'}
+          <button type="submit" class="btn btn--success" id="mov-submit">
+            Confirmar Entrada
           </button>
         </div>
       </form>
     `,
     onMount(modal) {
-      modal.querySelector('#mov-cancel').addEventListener('click', closeModal);
+      modal.querySelector('#mov-cancel').addEventListener('click', () => closeModal());
       const form = modal.querySelector('#mov-form');
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -1957,35 +1923,332 @@ function openMovimentacaoModal(tipo, preselectedMaterialId = '') {
         const quantidade = Number(modal.querySelector('#mov-quantidade').value);
         const data_movimentacao = modal.querySelector('#mov-data').value;
         const observacao = modal.querySelector('#mov-obs').value;
-        const funcionarioEl = modal.querySelector('#mov-funcionario');
-        const fornecedorEl = modal.querySelector('#mov-fornecedor');
+        const fornecedor = modal.querySelector('#mov-fornecedor').value;
 
         submit.disabled = true;
         submit.textContent = 'Salvando...';
 
         try {
           await registrarMovimentacao({
-            tipo,
+            tipo: 'entrada',
             material_id,
             quantidade,
-            funcionario_id: funcionarioEl ? funcionarioEl.value : null,
-            fornecedor: fornecedorEl ? fornecedorEl.value : null,
+            fornecedor,
+            observacao,
+            data_movimentacao,
+          });
+          closeModal();
+          showToast('Entrada registrada e estoque atualizado!', 'success');
+          await refreshDataAndRender(true);
+        } catch (err) {
+          feedback.className = 'form-feedback form-feedback--error';
+          feedback.textContent = err.message || 'Erro ao registrar entrada.';
+          submit.disabled = false;
+          submit.textContent = 'Confirmar Entrada';
+        }
+      });
+    },
+  });
+}
+
+function openSaidaMultiplaModal(availableMateriais, activeFuncionarios, preselectedMaterialId = '') {
+  const materialById = new Map(availableMateriais.map((m) => [m.id, m]));
+  let rowSeq = 0;
+
+  const buildMaterialOptions = (selectedId = '') => `
+    <option value="">Selecione o material...</option>
+    ${availableMateriais
+      .map(
+        (m) => `
+      <option value="${escapeHtml(m.id)}" ${selectedId === m.id ? 'selected' : ''}>
+        ${escapeHtml(m.codigo ? `[${m.codigo}] ` : '')}${escapeHtml(
+          m.nome
+        )} — Saldo: ${escapeHtml(formatNumber(m.quantidade_atual))} ${escapeHtml(
+          m.unidade || 'un'
+        )}
+      </option>
+    `
+      )
+      .join('')}
+  `;
+
+  openModal({
+    title: 'Registrar Saída de Materiais',
+    subtitle: 'Adicione um ou mais materiais retirados pelo mesmo funcionário.',
+    size: 'lg',
+    bodyHtml: `
+      <form id="saida-form" class="form-stack">
+        <div class="form-row">
+          <div class="field">
+            <label for="saida-funcionario" class="field__label">Funcionário responsável *</label>
+            <select id="saida-funcionario" class="input" required>
+              <option value="">Selecione quem retirou...</option>
+              ${activeFuncionarios
+                .map(
+                  (f) => `
+                <option value="${escapeHtml(f.id)}">
+                  ${escapeHtml(f.nome)}${f.cargo ? ` (${escapeHtml(f.cargo)})` : ''}
+                </option>
+              `
+                )
+                .join('')}
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="saida-data" class="field__label">Data / Hora</label>
+            <input
+              type="datetime-local"
+              id="saida-data"
+              class="input"
+              value="${toLocalDateTimeInput()}"
+              required
+            />
+          </div>
+        </div>
+
+        <div class="saida-items">
+          <div class="saida-items__head">
+            <span class="field__label">Itens da Saída *</span>
+            <span class="saida-items__count" id="saida-items-count">1 item</span>
+          </div>
+
+          ${
+            availableMateriais.length === 0
+              ? '<div class="form-feedback form-feedback--error">Todos os materiais estão com saldo zerado. Registre uma entrada em Estoque primeiro.</div>'
+              : `
+            <div class="saida-items__list" id="saida-items-list"></div>
+            <button type="button" class="btn btn--secondary btn--add-item" id="btn-add-saida-item">
+              <span class="btn__icon">${ICONS.plus}</span>
+              <span>Adicionar outro item</span>
+            </button>
+          `
+          }
+        </div>
+
+        <div class="field">
+          <label for="saida-obs" class="field__label">Destino / Obra / Observação</label>
+          <textarea
+            id="saida-obs"
+            class="input textarea"
+            rows="2"
+            placeholder="Ex: Manutenção linha 2, kit EPI para obra..."
+          ></textarea>
+        </div>
+
+        <div id="saida-feedback" class="form-feedback"></div>
+
+        <div class="modal__footer">
+          <button type="button" class="btn btn--secondary" id="saida-cancel">Cancelar</button>
+          <button
+            type="submit"
+            class="btn btn--primary"
+            id="saida-submit"
+            ${availableMateriais.length === 0 ? 'disabled' : ''}
+          >
+            Confirmar Saída
+          </button>
+        </div>
+      </form>
+    `,
+    onMount(modal) {
+      modal.querySelector('#saida-cancel').addEventListener('click', () => closeModal());
+      const listEl = modal.querySelector('#saida-items-list');
+      const countEl = modal.querySelector('#saida-items-count');
+      const addBtn = modal.querySelector('#btn-add-saida-item');
+      const submitBtn = modal.querySelector('#saida-submit');
+      const feedback = modal.querySelector('#saida-feedback');
+
+      if (!listEl) return;
+
+      const updateSummaryAndValidation = () => {
+        const rows = Array.from(listEl.querySelectorAll('.saida-item-row'));
+        const totalRows = rows.length;
+
+        if (countEl) {
+          countEl.textContent = totalRows === 1 ? '1 item' : `${totalRows} itens`;
+        }
+        if (submitBtn && !submitBtn.dataset.submitting) {
+          submitBtn.textContent =
+            totalRows === 1 ? 'Confirmar Saída' : `Confirmar Saída (${totalRows} itens)`;
+        }
+
+        // Calcula total solicitado por material para alertar se exceder o saldo
+        const totals = new Map();
+        rows.forEach((row) => {
+          const matId = row.querySelector('.saida-item-material').value;
+          const qty = Number(row.querySelector('.saida-item-qty').value);
+          if (matId && Number.isFinite(qty) && qty > 0) {
+            totals.set(matId, (totals.get(matId) || 0) + qty);
+          }
+        });
+
+        rows.forEach((row, index) => {
+          const badge = row.querySelector('.saida-item-row__index');
+          if (badge) badge.textContent = `#${index + 1}`;
+
+          const removeBtn = row.querySelector('.saida-item-row__remove');
+          if (removeBtn) {
+            removeBtn.disabled = totalRows <= 1;
+          }
+
+          const matId = row.querySelector('.saida-item-material').value;
+          const hint = row.querySelector('.saida-item-row__hint');
+          const mat = materialById.get(matId);
+          if (!mat) {
+            hint.textContent = '';
+            hint.className = 'saida-item-row__hint';
+            return;
+          }
+
+          const totalRequested = totals.get(matId) || 0;
+          const available = Number(mat.quantidade_atual) || 0;
+          if (totalRequested > available) {
+            hint.textContent = `Excede o estoque! Total solicitado: ${formatNumber(
+              totalRequested
+            )} ${mat.unidade} (disponível: ${formatNumber(available)} ${mat.unidade})`;
+            hint.className = 'saida-item-row__hint saida-item-row__hint--error';
+          } else {
+            hint.textContent = `Disponível: ${formatNumber(available)} ${mat.unidade}`;
+            hint.className = 'saida-item-row__hint';
+          }
+        });
+      };
+
+      const addItemRow = (selectedMatId = '', focusSelect = false) => {
+        rowSeq += 1;
+        const row = document.createElement('div');
+        row.className = 'saida-item-row';
+        row.dataset.rowId = String(rowSeq);
+        row.innerHTML = `
+          <div class="saida-item-row__controls">
+            <span class="saida-item-row__index mono">#1</span>
+            <select
+              class="input saida-item-material"
+              aria-label="Material do item"
+              required
+            >
+              ${buildMaterialOptions(selectedMatId)}
+            </select>
+            <input
+              type="number"
+              class="input mono saida-item-qty"
+              step="any"
+              min="0.01"
+              placeholder="Qtd."
+              aria-label="Quantidade do item"
+              required
+            />
+            <button
+              type="button"
+              class="icon-btn icon-btn--danger saida-item-row__remove"
+              title="Remover item"
+              aria-label="Remover item"
+            >
+              ${ICONS.close}
+            </button>
+          </div>
+          <div class="saida-item-row__hint"></div>
+        `;
+
+        row.querySelector('.saida-item-material').addEventListener('change', updateSummaryAndValidation);
+        row.querySelector('.saida-item-qty').addEventListener('input', updateSummaryAndValidation);
+        row.querySelector('.saida-item-row__remove').addEventListener('click', () => {
+          if (listEl.querySelectorAll('.saida-item-row').length <= 1) return;
+          row.remove();
+          updateSummaryAndValidation();
+        });
+
+        listEl.appendChild(row);
+        updateSummaryAndValidation();
+
+        if (focusSelect) {
+          row.querySelector('.saida-item-material').focus();
+        }
+      };
+
+      // Primeira linha inicial (já seleciona o material caso aberto pelo botão rápido da tabela)
+      addItemRow(preselectedMaterialId, false);
+
+      if (addBtn) {
+        addBtn.addEventListener('click', () => addItemRow('', true));
+      }
+
+      const form = modal.querySelector('#saida-form');
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        feedback.className = 'form-feedback';
+        feedback.textContent = '';
+
+        const funcionario_id = modal.querySelector('#saida-funcionario').value;
+        const data_movimentacao = modal.querySelector('#saida-data').value;
+        const observacao = modal.querySelector('#saida-obs').value;
+
+        const rows = Array.from(listEl.querySelectorAll('.saida-item-row'));
+        const itens = rows.map((row) => ({
+          material_id: row.querySelector('.saida-item-material').value,
+          quantidade: Number(row.querySelector('.saida-item-qty').value),
+        }));
+
+        if (!funcionario_id) {
+          feedback.className = 'form-feedback form-feedback--error';
+          feedback.textContent = 'Selecione o funcionário responsável pela retirada.';
+          return;
+        }
+
+        // Validação local de todos os itens antes de enviar
+        const totals = new Map();
+        for (let i = 0; i < itens.length; i += 1) {
+          const item = itens[i];
+          if (!item.material_id) {
+            feedback.className = 'form-feedback form-feedback--error';
+            feedback.textContent = `Selecione o material no item #${i + 1}.`;
+            return;
+          }
+          if (!Number.isFinite(item.quantidade) || item.quantidade <= 0) {
+            feedback.className = 'form-feedback form-feedback--error';
+            feedback.textContent = `Informe uma quantidade válida no item #${i + 1}.`;
+            return;
+          }
+          totals.set(item.material_id, (totals.get(item.material_id) || 0) + item.quantidade);
+        }
+
+        for (const [matId, totalQty] of totals.entries()) {
+          const mat = materialById.get(matId);
+          if (mat && totalQty > Number(mat.quantidade_atual)) {
+            feedback.className = 'form-feedback form-feedback--error';
+            feedback.textContent = `Estoque insuficiente para "${mat.nome}". Solicitado: ${formatNumber(
+              totalQty
+            )} ${mat.unidade}, disponível: ${formatNumber(mat.quantidade_atual)} ${mat.unidade}.`;
+            return;
+          }
+        }
+
+        submitBtn.disabled = true;
+        submitBtn.dataset.submitting = '1';
+        submitBtn.textContent = 'Salvando...';
+
+        try {
+          await registrarSaidaMultipla({
+            funcionario_id,
+            itens,
             observacao,
             data_movimentacao,
           });
           closeModal();
           showToast(
-            isSaida
+            itens.length === 1
               ? 'Saída registrada e estoque atualizado!'
-              : 'Entrada registrada e estoque atualizado!',
+              : `Saída registrada (${itens.length} itens) e estoque atualizado!`,
             'success'
           );
           await refreshDataAndRender(true);
         } catch (err) {
           feedback.className = 'form-feedback form-feedback--error';
-          feedback.textContent = err.message || 'Erro ao registrar movimentação.';
-          submit.disabled = false;
-          submit.textContent = isSaida ? 'Confirmar Saída' : 'Confirmar Entrada';
+          feedback.textContent = err.message || 'Erro ao registrar saída.';
+          submitBtn.disabled = false;
+          delete submitBtn.dataset.submitting;
+          updateSummaryAndValidation();
         }
       });
     },
