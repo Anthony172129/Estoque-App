@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#F6F7F9" />
+    <meta
+      name="description"
+      content="Estoque-App — Controle de Entradas e Saídas de materiais no Almoxarifado integrado ao Supabase."
+    />
+    <title>Estoque-App — Almoxarifado</title>
+
+    <!-- Aplica o tema antes da pintura inicial para evitar flash visual -->
+    <script>
+      (function () {
+        var pref = localStorage.getItem('estoque_app_theme') || 'system';
+        var resolved =
+          pref === 'system'
+            ? window.matchMedia('(prefers-color-scheme: dark)').matches
+              ? 'dark'
+              : 'light'
+            : pref;
+        document.documentElement.setAttribute('data-theme', resolved);
+        document.documentElement.setAttribute('data-theme-pref', pref);
+      })();
+    </script>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./css/styles.css" />
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="modal-overlay" class="modal-overlay"></div>
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+    <!-- Supabase JS v2 (compatível com hospedagem estática no GitHub Pages) -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script type="module" src="./js/app.js"></script>
+  </body>
+</html>
