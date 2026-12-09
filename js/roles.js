@@ -25,6 +25,7 @@ export const ROLES = {
       registerExits: true,
       manageInventory: true,
       manageEmployees: true,
+      accessEpi: true,
     },
   },
   tecnico_seguranca: {
@@ -42,6 +43,7 @@ export const ROLES = {
       registerExits: true,
       manageInventory: true,
       manageEmployees: true,
+      accessEpi: true,
     },
   },
   almoxarife: {
@@ -59,6 +61,7 @@ export const ROLES = {
       registerExits: true,
       manageInventory: true,
       manageEmployees: true,
+      accessEpi: true,
     },
   },
   engenheiro: {
@@ -76,6 +79,7 @@ export const ROLES = {
       registerExits: true,
       manageInventory: true,
       manageEmployees: true,
+      accessEpi: false,
     },
   },
   supervisor: {
@@ -93,6 +97,7 @@ export const ROLES = {
       registerExits: true,
       manageInventory: true,
       manageEmployees: true,
+      accessEpi: false,
     },
   },
   encarregado: {
@@ -110,6 +115,7 @@ export const ROLES = {
       registerExits: true,
       manageInventory: true,
       manageEmployees: true,
+      accessEpi: false,
     },
   },
   administrativo: {
@@ -127,6 +133,7 @@ export const ROLES = {
       registerExits: true,
       manageInventory: true,
       manageEmployees: true,
+      accessEpi: false,
     },
   },
 };

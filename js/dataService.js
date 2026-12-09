@@ -1128,10 +1128,10 @@ export async function listNotasSaida() {
       })
       .sort((a, b) => new Date(b.data_saida) - new Date(a.data_saida));
 
-    return { notas, legacyMode: false };
+    return { notas, legacyMode: false, assinaturaSupported: true };
   }
 
-  const { data, error } = await supabaseClient
+  let { data, error } = await supabaseClient
     .from('saidas')
     .select(
       `
@@ -1139,6 +1139,9 @@ export async function listNotasSaida() {
       numero,
       funcionario_id,
       observacao,
+      assinada,
+      assinada_em,
+      foto_assinatura_url,
       registrado_por,
       data_saida,
       created_at,
@@ -1157,12 +1160,47 @@ export async function listNotasSaida() {
     .order('data_saida', { ascending: false })
     .limit(200);
 
+  let assinaturaSupported = true;
+
+  // Fallback suave caso a migração das colunas assinada/foto ainda não tenha rodado
+  if (error && String(error.message || '').toLowerCase().includes('assinada')) {
+    assinaturaSupported = false;
+    const retry = await supabaseClient
+      .from('saidas')
+      .select(
+        `
+        id,
+        numero,
+        funcionario_id,
+        observacao,
+        registrado_por,
+        data_saida,
+        created_at,
+        updated_at,
+        funcionario:funcionarios ( id, nome, matricula, cargo, setor ),
+        registrado_por_profile:profiles!saidas_registrado_por_fkey ( id, nome, cargo ),
+        itens:saida_itens (
+          id,
+          material_id,
+          quantidade,
+          ordem,
+          material:materiais ( id, codigo, nome, unidade )
+        )
+      `
+      )
+      .order('data_saida', { ascending: false })
+      .limit(200);
+    data = retry.data;
+    error = retry.error;
+  }
+
   if (error) {
     if (isMissingNotasSchemaError(error)) {
       const legacySaidas = await listMovimentacoes('saida');
       return {
         notas: groupLegacyMovimentacoesIntoNotas(legacySaidas),
         legacyMode: true,
+        assinaturaSupported: false,
       };
     }
     throw new Error(translateSupabaseError(error));
@@ -1170,13 +1208,16 @@ export async function listNotasSaida() {
 
   const notas = (data || []).map((n) => ({
     ...n,
+    assinada: Boolean(n.assinada),
+    assinada_em: n.assinada_em || null,
+    foto_assinatura_url: n.foto_assinatura_url || null,
     itens: [...(n.itens || [])]
       .sort((a, b) => (a.ordem || 0) - (b.ordem || 0))
       .map((i) => ({ ...i, quantidade: Number(i.quantidade) })),
     legacy: false,
   }));
 
-  return { notas, legacyMode: false };
+  return { notas, legacyMode: false, assinaturaSupported };
 }
 
 export async function criarNotaSaida({
@@ -1459,6 +1500,804 @@ export async function estornarMovimentacao(movimentacaoId) {
 
   const { error } = await supabaseClient.rpc('estornar_movimentacao', {
     p_movimentacao_id: movimentacaoId,
+  });
+  if (error) throw new Error(translateSupabaseError(error));
+}
+
+// ============================================================================
+// ASSINATURA E FOTO NAS NOTAS (MATERIAIS E EPI)
+// ============================================================================
+
+export function compressImageFile(file, maxDimension = 1400, quality = 0.82) {
+  return new Promise((resolve, reject) => {
+    if (!file || !file.type || !file.type.startsWith('image/')) {
+      reject(new Error('Selecione um arquivo de imagem válido (JPG, PNG ou WebP).'));
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Não foi possível ler a imagem selecionada.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Imagem inválida ou corrompida.'));
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > maxDimension || height > maxDimension) {
+          if (width >= height) {
+            height = Math.round((height * maxDimension) / width);
+            width = maxDimension;
+          } else {
+            width = Math.round((width * maxDimension) / height);
+            height = maxDimension;
+          }
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        canvas.toBlob(
+          (blob) => {
+            resolve({ blob, dataUrl });
+          },
+          'image/jpeg',
+          quality
+        );
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function uploadNotaFoto(notaId, file, prefix = 'nota') {
+  const { blob, dataUrl } = await compressImageFile(file);
+
+  if (currentMode === 'demo' || !supabaseClient) {
+    return dataUrl;
+  }
+
+  const filePath = `${prefix}/${notaId}_${Date.now()}.jpg`;
+  const { error: uploadErr } = await supabaseClient.storage
+    .from('notas-fotos')
+    .upload(filePath, blob, {
+      contentType: 'image/jpeg',
+      upsert: true,
+    });
+
+  if (uploadErr) {
+    // Fallback para dataUrl caso o bucket ainda não tenha sido criado
+    return dataUrl;
+  }
+
+  const { data } = supabaseClient.storage.from('notas-fotos').getPublicUrl(filePath);
+  return (data && data.publicUrl) || dataUrl;
+}
+
+export async function atualizarAssinaturaNota(
+  notaId,
+  { assinada, foto_assinatura_url },
+  tableName = 'saidas'
+) {
+  const updatePayload = {};
+  if (typeof assinada === 'boolean') {
+    updatePayload.assinada = assinada;
+    updatePayload.assinada_em = assinada ? new Date().toISOString() : null;
+  }
+  if (foto_assinatura_url !== undefined) {
+    updatePayload.foto_assinatura_url = foto_assinatura_url || null;
+  }
+
+  if (currentMode === 'demo') {
+    const db = loadDemoDb();
+    const list = tableName === 'epi_saidas' ? db.epi_saidas || [] : db.saidas || [];
+    const target = list.find((n) => n.id === notaId);
+    if (!target) throw new Error('Nota não encontrada.');
+    Object.assign(target, updatePayload);
+    saveDemoDb(db);
+    return target;
+  }
+
+  const { data, error } = await supabaseClient
+    .from(tableName)
+    .update(updatePayload)
+    .eq('id', notaId)
+    .select('id, assinada, assinada_em, foto_assinatura_url')
+    .single();
+
+  if (error) {
+    if (String(error.message || '').toLowerCase().includes('assinada')) {
+      throw new Error(
+        'Execute o SQL supabase/migration_epi_relatorio_assinatura.sql no Supabase para habilitar Assinatura e Foto nas notas.'
+      );
+    }
+    throw new Error(translateSupabaseError(error));
+  }
+  return data;
+}
+
+// ============================================================================
+// MÓDULO EPI (CATÁLOGO, ENTRADAS, KITS E SAÍDAS SEPARADAS DE MATERIAIS)
+// ============================================================================
+
+function ensureDemoEpiStructures(db) {
+  if (!Array.isArray(db.epis)) {
+    const now = Date.now();
+    const e1 = 'demo-epi-1';
+    const e2 = 'demo-epi-2';
+    const e3 = 'demo-epi-3';
+    db.epis = [
+      {
+        id: e1,
+        codigo: 'EPI-CAP',
+        ca: 'CA 31469',
+        nome: 'Capacete de Segurança Aba Frontal',
+        tamanho: 'Único',
+        unidade: 'un',
+        quantidade_atual: 18,
+        estoque_minimo: 5,
+        localizacao: 'Armário EPI 1',
+        observacao: 'Com jugular',
+        ativo: true,
+        created_at: new Date(now - 20 * 3600 * 1000).toISOString(),
+      },
+      {
+        id: e2,
+        codigo: 'EPI-BOT',
+        ca: 'CA 42150',
+        nome: 'Botina de Segurança com Biqueira',
+        tamanho: '41',
+        unidade: 'par',
+        quantidade_atual: 12,
+        estoque_minimo: 4,
+        localizacao: 'Armário EPI 2',
+        observacao: 'Couro nobuck',
+        ativo: true,
+        created_at: new Date(now - 19 * 3600 * 1000).toISOString(),
+      },
+      {
+        id: e3,
+        codigo: 'EPI-LUV',
+        ca: 'CA 35112',
+        nome: 'Luva Nitrílica Tátil',
+        tamanho: 'G',
+        unidade: 'par',
+        quantidade_atual: 30,
+        estoque_minimo: 10,
+        localizacao: 'Gaveta EPI 1',
+        observacao: 'Uso geral em obra',
+        ativo: true,
+        created_at: new Date(now - 18 * 3600 * 1000).toISOString(),
+      },
+    ];
+    db.epi_entradas = [];
+    db.epi_kits = [
+      {
+        id: 'demo-kit-1',
+        nome: 'Kit Admissão Padrão',
+        descricao: 'Kit básico para novos colaboradores em obra',
+        ativo: true,
+        created_at: new Date(now - 15 * 3600 * 1000).toISOString(),
+        itens: [
+          { id: 'demo-ki-1', epi_id: e1, quantidade: 1, ordem: 0 },
+          { id: 'demo-ki-2', epi_id: e2, quantidade: 1, ordem: 1 },
+          { id: 'demo-ki-3', epi_id: e3, quantidade: 2, ordem: 2 },
+        ],
+      },
+    ];
+    db.epi_saidas = [];
+    db.nextEpiNotaNumero = 1;
+    saveDemoDb(db);
+  }
+  return db;
+}
+
+function isMissingEpiSchemaError(error) {
+  if (!error) return false;
+  const msg = String(error.message || '').toLowerCase();
+  return (
+    error.code === '42P01' ||
+    error.code === 'PGRST205' ||
+    error.code === 'PGRST202' ||
+    error.code === '42883' ||
+    msg.includes('could not find the table') ||
+    msg.includes('could not find the function') ||
+    msg.includes('public.epis') ||
+    msg.includes('public.epi_kits') ||
+    msg.includes('public.epi_saidas')
+  );
+}
+
+export async function listEpiBundle() {
+  if (currentMode === 'demo') {
+    const db = ensureDemoEpiStructures(loadDemoDb());
+    const epis = [...db.epis].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+    const kits = (db.epi_kits || [])
+      .map((k) => ({
+        ...k,
+        itens: [...(k.itens || [])]
+          .sort((a, b) => (a.ordem || 0) - (b.ordem || 0))
+          .map((item) => {
+            const epi = db.epis.find((e) => e.id === item.epi_id) || null;
+            return {
+              ...item,
+              quantidade: Number(item.quantidade),
+              epi: epi
+                ? {
+                    id: epi.id,
+                    codigo: epi.codigo,
+                    ca: epi.ca,
+                    nome: epi.nome,
+                    tamanho: epi.tamanho,
+                    unidade: epi.unidade,
+                    quantidade_atual: Number(epi.quantidade_atual),
+                  }
+                : null,
+            };
+          }),
+      }))
+      .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+
+    const saidas = (db.epi_saidas || [])
+      .map((nota) => {
+        const func = db.funcionarios.find((f) => f.id === nota.funcionario_id) || null;
+        const autor = db.profiles.find((p) => p.id === nota.registrado_por) || null;
+        return {
+          ...nota,
+          assinada: Boolean(nota.assinada),
+          assinada_em: nota.assinada_em || null,
+          foto_assinatura_url: nota.foto_assinatura_url || null,
+          funcionario: func
+            ? {
+                id: func.id,
+                nome: func.nome,
+                matricula: func.matricula,
+                cargo: func.cargo,
+                setor: func.setor,
+              }
+            : null,
+          registrado_por_profile: autor
+            ? { id: autor.id, nome: autor.nome, cargo: autor.cargo }
+            : null,
+          itens: [...(nota.itens || [])]
+            .sort((a, b) => (a.ordem || 0) - (b.ordem || 0))
+            .map((item) => {
+              const epi = db.epis.find((e) => e.id === item.epi_id) || null;
+              return {
+                ...item,
+                quantidade: Number(item.quantidade),
+                epi: epi
+                  ? {
+                      id: epi.id,
+                      codigo: epi.codigo,
+                      ca: epi.ca,
+                      nome: epi.nome,
+                      tamanho: epi.tamanho,
+                      unidade: epi.unidade,
+                    }
+                  : null,
+              };
+            }),
+        };
+      })
+      .sort((a, b) => new Date(b.data_saida) - new Date(a.data_saida));
+
+    return { epis, kits, saidas, schemaReady: true };
+  }
+
+  const [episRes, kitsRes, saidasRes] = await Promise.all([
+    supabaseClient.from('epis').select('*').order('nome', { ascending: true }),
+    supabaseClient
+      .from('epi_kits')
+      .select(
+        `
+        id,
+        nome,
+        descricao,
+        ativo,
+        created_at,
+        itens:epi_kit_itens (
+          id,
+          epi_id,
+          quantidade,
+          ordem,
+          epi:epis ( id, codigo, ca, nome, tamanho, unidade, quantidade_atual )
+        )
+      `
+      )
+      .order('nome', { ascending: true }),
+    supabaseClient
+      .from('epi_saidas')
+      .select(
+        `
+        id,
+        numero,
+        funcionario_id,
+        kit_id,
+        kit_nome,
+        observacao,
+        assinada,
+        assinada_em,
+        foto_assinatura_url,
+        registrado_por,
+        data_saida,
+        created_at,
+        funcionario:funcionarios ( id, nome, matricula, cargo, setor ),
+        registrado_por_profile:profiles!epi_saidas_registrado_por_fkey ( id, nome, cargo ),
+        itens:epi_saida_itens (
+          id,
+          epi_id,
+          quantidade,
+          ordem,
+          epi:epis ( id, codigo, ca, nome, tamanho, unidade )
+        )
+      `
+      )
+      .order('data_saida', { ascending: false })
+      .limit(200),
+  ]);
+
+  if (episRes.error || kitsRes.error || saidasRes.error) {
+    const firstErr = episRes.error || kitsRes.error || saidasRes.error;
+    if (isMissingEpiSchemaError(firstErr)) {
+      return { epis: [], kits: [], saidas: [], schemaReady: false };
+    }
+    throw new Error(translateSupabaseError(firstErr));
+  }
+
+  const kits = (kitsRes.data || []).map((k) => ({
+    ...k,
+    itens: [...(k.itens || [])]
+      .sort((a, b) => (a.ordem || 0) - (b.ordem || 0))
+      .map((i) => ({ ...i, quantidade: Number(i.quantidade) })),
+  }));
+
+  const saidas = (saidasRes.data || []).map((n) => ({
+    ...n,
+    assinada: Boolean(n.assinada),
+    assinada_em: n.assinada_em || null,
+    foto_assinatura_url: n.foto_assinatura_url || null,
+    itens: [...(n.itens || [])]
+      .sort((a, b) => (a.ordem || 0) - (b.ordem || 0))
+      .map((i) => ({ ...i, quantidade: Number(i.quantidade) })),
+  }));
+
+  return {
+    epis: episRes.data || [],
+    kits,
+    saidas,
+    schemaReady: true,
+  };
+}
+
+export async function saveEpi(payload, id = null) {
+  const cleanPayload = {
+    codigo: payload.codigo ? payload.codigo.trim().toUpperCase() : null,
+    ca: payload.ca ? payload.ca.trim() : null,
+    nome: payload.nome.trim(),
+    tamanho: payload.tamanho ? payload.tamanho.trim() : null,
+    unidade: payload.unidade ? payload.unidade.trim() : 'un',
+    estoque_minimo: Math.max(0, Number(payload.estoque_minimo) || 0),
+    localizacao: payload.localizacao ? payload.localizacao.trim() : null,
+    observacao: payload.observacao ? payload.observacao.trim() : null,
+  };
+
+  if (!cleanPayload.nome) throw new Error('Informe o nome do EPI.');
+  const estoqueInicial = Math.max(0, Number(payload.estoque_inicial) || 0);
+
+  if (currentMode === 'demo') {
+    const db = ensureDemoEpiStructures(loadDemoDb());
+    if (id) {
+      const idx = db.epis.findIndex((e) => e.id === id);
+      if (idx === -1) throw new Error('EPI não encontrado.');
+      db.epis[idx] = { ...db.epis[idx], ...cleanPayload };
+      saveDemoDb(db);
+      return db.epis[idx];
+    }
+    const item = {
+      id: generateId(),
+      ...cleanPayload,
+      quantidade_atual: estoqueInicial,
+      ativo: true,
+      created_at: new Date().toISOString(),
+    };
+    db.epis.push(item);
+    saveDemoDb(db);
+    return item;
+  }
+
+  if (id) {
+    const { data, error } = await supabaseClient
+      .from('epis')
+      .update(cleanPayload)
+      .eq('id', id)
+      .select('*')
+      .single();
+    if (error) throw new Error(translateSupabaseError(error));
+    return data;
+  }
+
+  const user = await getCurrentUser();
+  const { data, error } = await supabaseClient
+    .from('epis')
+    .insert({
+      ...cleanPayload,
+      quantidade_atual: 0,
+      created_by: user ? user.id : null,
+    })
+    .select('*')
+    .single();
+
+  if (error) throw new Error(translateSupabaseError(error));
+
+  if (estoqueInicial > 0) {
+    await registrarEntradaEpi({
+      epi_id: data.id,
+      quantidade: estoqueInicial,
+      fornecedor: 'Estoque inicial',
+      observacao: 'Saldo inicial no cadastro do EPI',
+    });
+  }
+  return data;
+}
+
+export async function deleteEpi(epiId) {
+  if (!epiId) throw new Error('EPI inválido.');
+
+  if (currentMode === 'demo') {
+    const db = ensureDemoEpiStructures(loadDemoDb());
+    const linked = (db.epi_saidas || []).filter((n) =>
+      (n.itens || []).some((i) => i.epi_id === epiId)
+    );
+    if (linked.length > 0) {
+      throw new Error(
+        'Não é possível apagar este EPI porque ele consta em Notas de Saída de EPI.'
+      );
+    }
+    db.epi_kits.forEach((k) => {
+      k.itens = (k.itens || []).filter((i) => i.epi_id !== epiId);
+    });
+    db.epis = db.epis.filter((e) => e.id !== epiId);
+    saveDemoDb(db);
+    return;
+  }
+
+  const { data: linked } = await supabaseClient
+    .from('epi_saida_itens')
+    .select('epi_saida_id, saida:epi_saidas ( numero )')
+    .eq('epi_id', epiId)
+    .limit(5);
+
+  if (Array.isArray(linked) && linked.length > 0) {
+    const nums = [
+      ...new Set(
+        linked
+          .map((r) =>
+            r.saida && r.saida.numero
+              ? `#${String(r.saida.numero).padStart(4, '0')}`
+              : null
+          )
+          .filter(Boolean)
+      ),
+    ];
+    throw new Error(
+      `Este EPI está vinculado a Notas de Saída de EPI${
+        nums.length ? ` (${nums.join(', ')})` : ''
+      }. Edite ou apague essas notas primeiro.`
+    );
+  }
+
+  const { error } = await supabaseClient.from('epis').delete().eq('id', epiId);
+  if (error) throw new Error(translateSupabaseError(error));
+}
+
+export async function registrarEntradaEpi({
+  epi_id,
+  quantidade,
+  fornecedor = null,
+  observacao = null,
+  data_entrada = null,
+}) {
+  const qty = Number(quantidade);
+  if (!epi_id) throw new Error('Selecione o EPI.');
+  if (!Number.isFinite(qty) || qty <= 0) {
+    throw new Error('Informe uma quantidade válida maior que zero.');
+  }
+  const isoDate = data_entrada
+    ? new Date(data_entrada).toISOString()
+    : new Date().toISOString();
+
+  if (currentMode === 'demo') {
+    const db = ensureDemoEpiStructures(loadDemoDb());
+    const epi = db.epis.find((e) => e.id === epi_id);
+    if (!epi) throw new Error('EPI não encontrado.');
+    epi.quantidade_atual = Number((Number(epi.quantidade_atual) + qty).toFixed(2));
+    db.epi_entradas.push({
+      id: generateId(),
+      epi_id,
+      quantidade: qty,
+      fornecedor: fornecedor ? fornecedor.trim() : null,
+      observacao: observacao ? observacao.trim() : null,
+      data_entrada: isoDate,
+    });
+    saveDemoDb(db);
+    return;
+  }
+
+  const { error } = await supabaseClient.rpc('registrar_entrada_epi', {
+    p_epi_id: epi_id,
+    p_quantidade: qty,
+    p_fornecedor: fornecedor || null,
+    p_observacao: observacao || null,
+    p_data_entrada: isoDate,
+  });
+  if (error) throw new Error(translateSupabaseError(error));
+}
+
+export async function saveEpiKit({ nome, descricao = null, itens }, id = null) {
+  const cleanNome = (nome || '').trim();
+  if (!cleanNome) throw new Error('Informe o nome do Kit.');
+  if (!Array.isArray(itens) || itens.length === 0) {
+    throw new Error('Adicione pelo menos um EPI ao Kit.');
+  }
+
+  const normalized = itens.map((item, idx) => {
+    const qty = Number(item.quantidade);
+    if (!item.epi_id) throw new Error(`Selecione o EPI no item #${idx + 1}.`);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      throw new Error(`Informe uma quantidade válida no item #${idx + 1}.`);
+    }
+    return { epi_id: item.epi_id, quantidade: Number(qty.toFixed(2)), ordem: idx };
+  });
+
+  const cleanDesc = descricao ? descricao.trim() : null;
+
+  if (currentMode === 'demo') {
+    const db = ensureDemoEpiStructures(loadDemoDb());
+    if (id) {
+      const kit = db.epi_kits.find((k) => k.id === id);
+      if (!kit) throw new Error('Kit não encontrado.');
+      kit.nome = cleanNome;
+      kit.descricao = cleanDesc;
+      kit.itens = normalized.map((i) => ({ id: generateId(), ...i }));
+      saveDemoDb(db);
+      return kit;
+    }
+    const newKit = {
+      id: generateId(),
+      nome: cleanNome,
+      descricao: cleanDesc,
+      ativo: true,
+      created_at: new Date().toISOString(),
+      itens: normalized.map((i) => ({ id: generateId(), ...i })),
+    };
+    db.epi_kits.push(newKit);
+    saveDemoDb(db);
+    return newKit;
+  }
+
+  let kitId = id;
+  if (kitId) {
+    const { error } = await supabaseClient
+      .from('epi_kits')
+      .update({ nome: cleanNome, descricao: cleanDesc })
+      .eq('id', kitId);
+    if (error) throw new Error(translateSupabaseError(error));
+
+    const { error: delErr } = await supabaseClient
+      .from('epi_kit_itens')
+      .delete()
+      .eq('kit_id', kitId);
+    if (delErr) throw new Error(translateSupabaseError(delErr));
+  } else {
+    const user = await getCurrentUser();
+    const { data, error } = await supabaseClient
+      .from('epi_kits')
+      .insert({
+        nome: cleanNome,
+        descricao: cleanDesc,
+        created_by: user ? user.id : null,
+      })
+      .select('id')
+      .single();
+    if (error) throw new Error(translateSupabaseError(error));
+    kitId = data.id;
+  }
+
+  const rows = normalized.map((i) => ({
+    kit_id: kitId,
+    epi_id: i.epi_id,
+    quantidade: i.quantidade,
+    ordem: i.ordem,
+  }));
+  const { error: insErr } = await supabaseClient.from('epi_kit_itens').insert(rows);
+  if (insErr) throw new Error(translateSupabaseError(insErr));
+  return { id: kitId };
+}
+
+export async function deleteEpiKit(kitId) {
+  if (!kitId) throw new Error('Kit inválido.');
+  if (currentMode === 'demo') {
+    const db = ensureDemoEpiStructures(loadDemoDb());
+    db.epi_kits = db.epi_kits.filter((k) => k.id !== kitId);
+    saveDemoDb(db);
+    return;
+  }
+  const { error } = await supabaseClient.from('epi_kits').delete().eq('id', kitId);
+  if (error) throw new Error(translateSupabaseError(error));
+}
+
+export async function criarNotaSaidaEpi({
+  funcionario_id,
+  itens,
+  kit_id = null,
+  kit_nome = null,
+  observacao = null,
+  data_saida = null,
+}) {
+  if (!funcionario_id) throw new Error('Selecione o funcionário.');
+  if (!Array.isArray(itens) || itens.length === 0) {
+    throw new Error('Adicione pelo menos um EPI na saída.');
+  }
+
+  const normalized = itens.map((item, idx) => {
+    const qty = Number(item.quantidade);
+    if (!item.epi_id) throw new Error(`Selecione o EPI no item #${idx + 1}.`);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      throw new Error(`Informe uma quantidade válida no item #${idx + 1}.`);
+    }
+    return { epi_id: item.epi_id, quantidade: Number(qty.toFixed(2)) };
+  });
+
+  const isoDate = data_saida
+    ? new Date(data_saida).toISOString()
+    : new Date().toISOString();
+  const cleanObs = observacao ? observacao.trim() : null;
+
+  if (currentMode === 'demo') {
+    const db = ensureDemoEpiStructures(loadDemoDb());
+    const user = getDemoSessionUser();
+    const totals = new Map();
+    normalized.forEach((i) => {
+      totals.set(i.epi_id, Number(((totals.get(i.epi_id) || 0) + i.quantidade).toFixed(2)));
+    });
+    for (const [epiId, totalQty] of totals.entries()) {
+      const epi = db.epis.find((e) => e.id === epiId);
+      if (!epi) throw new Error('Um dos EPIs selecionados não foi encontrado.');
+      if (Number(epi.quantidade_atual) < totalQty) {
+        throw new Error(
+          `Estoque insuficiente para "${epi.nome}". Solicitado: ${totalQty} ${epi.unidade}, disponível: ${epi.quantidade_atual} ${epi.unidade}.`
+        );
+      }
+    }
+    for (const [epiId, totalQty] of totals.entries()) {
+      const epi = db.epis.find((e) => e.id === epiId);
+      epi.quantidade_atual = Number((Number(epi.quantidade_atual) - totalQty).toFixed(2));
+    }
+    const numero = db.nextEpiNotaNumero || 1;
+    db.nextEpiNotaNumero = numero + 1;
+    db.epi_saidas.push({
+      id: generateId(),
+      numero,
+      funcionario_id,
+      kit_id: kit_id || null,
+      kit_nome: kit_nome || null,
+      observacao: cleanObs,
+      assinada: false,
+      assinada_em: null,
+      foto_assinatura_url: null,
+      registrado_por: user ? user.id : null,
+      data_saida: isoDate,
+      created_at: new Date().toISOString(),
+      itens: normalized.map((i, ordem) => ({ id: generateId(), ...i, ordem })),
+    });
+    saveDemoDb(db);
+    return;
+  }
+
+  const { error } = await supabaseClient.rpc('criar_nota_saida_epi', {
+    p_funcionario_id: funcionario_id,
+    p_itens: normalized,
+    p_kit_id: kit_id || null,
+    p_kit_nome: kit_nome || null,
+    p_observacao: cleanObs,
+    p_data_saida: isoDate,
+  });
+  if (error) throw new Error(translateSupabaseError(error));
+}
+
+export async function atualizarNotaSaidaEpi(
+  epiSaidaId,
+  { funcionario_id, itens, observacao = null, data_saida = null }
+) {
+  if (!funcionario_id) throw new Error('Selecione o funcionário.');
+  const normalized = (itens || []).map((item, idx) => {
+    const qty = Number(item.quantidade);
+    if (!item.epi_id) throw new Error(`Selecione o EPI no item #${idx + 1}.`);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      throw new Error(`Informe uma quantidade válida no item #${idx + 1}.`);
+    }
+    return { epi_id: item.epi_id, quantidade: Number(qty.toFixed(2)) };
+  });
+  if (normalized.length === 0) throw new Error('A nota deve ter pelo menos 1 EPI.');
+
+  const isoDate = data_saida
+    ? new Date(data_saida).toISOString()
+    : new Date().toISOString();
+  const cleanObs = observacao ? observacao.trim() : null;
+
+  if (currentMode === 'demo') {
+    const db = ensureDemoEpiStructures(loadDemoDb());
+    const nota = (db.epi_saidas || []).find((n) => n.id === epiSaidaId);
+    if (!nota) throw new Error('Nota de EPI não encontrada.');
+
+    const oldTotals = new Map();
+    (nota.itens || []).forEach((i) => {
+      oldTotals.set(i.epi_id, (oldTotals.get(i.epi_id) || 0) + Number(i.quantidade));
+    });
+    const newTotals = new Map();
+    normalized.forEach((i) => {
+      newTotals.set(i.epi_id, (newTotals.get(i.epi_id) || 0) + i.quantidade);
+    });
+    const allIds = new Set([...oldTotals.keys(), ...newTotals.keys()]);
+    for (const epiId of allIds) {
+      const delta = Number(((newTotals.get(epiId) || 0) - (oldTotals.get(epiId) || 0)).toFixed(2));
+      if (delta === 0) continue;
+      const epi = db.epis.find((e) => e.id === epiId);
+      if (!epi) throw new Error('EPI não encontrado.');
+      if (delta > 0 && Number(epi.quantidade_atual) < delta) {
+        throw new Error(`Estoque insuficiente para "${epi.nome}".`);
+      }
+    }
+    for (const epiId of allIds) {
+      const delta = Number(((newTotals.get(epiId) || 0) - (oldTotals.get(epiId) || 0)).toFixed(2));
+      if (delta === 0) continue;
+      const epi = db.epis.find((e) => e.id === epiId);
+      epi.quantidade_atual = Number((Number(epi.quantidade_atual) - delta).toFixed(2));
+    }
+    nota.funcionario_id = funcionario_id;
+    nota.observacao = cleanObs;
+    nota.data_saida = isoDate;
+    nota.itens = normalized.map((i, ordem) => ({ id: generateId(), ...i, ordem }));
+    saveDemoDb(db);
+    return;
+  }
+
+  const { error } = await supabaseClient.rpc('atualizar_nota_saida_epi', {
+    p_epi_saida_id: epiSaidaId,
+    p_funcionario_id: funcionario_id,
+    p_itens: normalized,
+    p_observacao: cleanObs,
+    p_data_saida: isoDate,
+  });
+  if (error) throw new Error(translateSupabaseError(error));
+}
+
+export async function apagarNotaSaidaEpi(epiSaidaId) {
+  if (!epiSaidaId) throw new Error('Nota de EPI inválida.');
+  if (currentMode === 'demo') {
+    const db = ensureDemoEpiStructures(loadDemoDb());
+    const idx = (db.epi_saidas || []).findIndex((n) => n.id === epiSaidaId);
+    if (idx === -1) throw new Error('Nota de EPI não encontrada.');
+    const target = db.epi_saidas[idx];
+    for (const item of target.itens || []) {
+      const epi = db.epis.find((e) => e.id === item.epi_id);
+      if (epi) {
+        epi.quantidade_atual = Number(
+          (Number(epi.quantidade_atual) + Number(item.quantidade)).toFixed(2)
+        );
+      }
+    }
+    db.epi_saidas.splice(idx, 1);
+    saveDemoDb(db);
+    return;
+  }
+
+  const { error } = await supabaseClient.rpc('apagar_nota_saida_epi', {
+    p_epi_saida_id: epiSaidaId,
   });
   if (error) throw new Error(translateSupabaseError(error));
 }

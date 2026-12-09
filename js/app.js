@@ -49,7 +49,12 @@ import {
   atualizarNotaSaida,
   apagarNotaSaida,
   estornarMovimentacao,
+  uploadNotaFoto,
+  atualizarAssinaturaNota,
+  listEpiBundle,
 } from './dataService.js';
+import { renderEpiView } from './epiView.js';
+import { renderRelatorioView } from './relatorioView.js';
 import {
   escapeHtml,
   formatNumber,
@@ -68,8 +73,10 @@ const SIDENAV_EXPANDED_KEY = 'estoque_app_sidenav_expanded';
 const state = {
   user: null,
   authTab: 'login', // 'login' | 'signup'
-  route: 'saidas', // 'saidas' | 'estoque' | 'funcionarios' | 'configuracoes'
+  route: 'saidas', // 'saidas' | 'estoque' | 'epi' | 'funcionarios' | 'relatorio' | 'configuracoes'
+  saidasSubTab: 'nao_assinadas', // 'nao_assinadas' | 'assinadas'
   estoqueSubTab: 'materiais', // 'materiais' | 'entradas'
+  epiSubTab: 'catalogo', // 'catalogo' | 'kits' | 'saidas'
   sidenavExpanded: localStorage.getItem(SIDENAV_EXPANDED_KEY) === 'true',
   mobileNavOpen: false,
   loading: false,
@@ -80,7 +87,13 @@ const state = {
   movimentacoes: [],
   saidas: [],
   saidasLegacyMode: false,
+  assinaturaSupported: true,
   expandedNotaIds: new Set(),
+  epis: [],
+  epiKits: [],
+  epiSaidas: [],
+  epiSchemaReady: true,
+  expandedEpiNotaIds: new Set(),
   profiles: [],
 
   // Filtros
@@ -92,6 +105,9 @@ const state = {
     entradasSearch: '',
     funcionariosSearch: '',
     funcionariosStatus: 'active',
+    epiSearch: '',
+    epiStatus: 'all',
+    epiSaidasSearch: '',
   },
 };
 
@@ -101,7 +117,7 @@ const state = {
 
 function parseRouteFromHash() {
   const hash = (window.location.hash || '').replace(/^#\/?/, '').trim();
-  const valid = ['saidas', 'estoque', 'funcionarios', 'configuracoes'];
+  const valid = ['saidas', 'estoque', 'epi', 'funcionarios', 'relatorio', 'configuracoes'];
   return valid.includes(hash) ? hash : 'saidas';
 }
 
@@ -208,20 +224,29 @@ async function bootstrap() {
 async function loadAllData() {
   state.loading = true;
   try {
-    const [materiais, funcionarios, movimentacoes, notasResult, profiles] =
+    const canSeeEpi = state.user && hasPermission(state.user.cargo, 'accessEpi');
+    const [materiais, funcionarios, movimentacoes, notasResult, profiles, epiBundle] =
       await Promise.all([
         listMateriais(),
         listFuncionarios(),
         listMovimentacoes('entrada'),
         listNotasSaida(),
         listProfiles(),
+        canSeeEpi
+          ? listEpiBundle()
+          : Promise.resolve({ epis: [], kits: [], saidas: [], schemaReady: true }),
       ]);
     state.materiais = materiais;
     state.funcionarios = funcionarios;
     state.movimentacoes = movimentacoes;
     state.saidas = notasResult.notas || [];
     state.saidasLegacyMode = Boolean(notasResult.legacyMode);
+    state.assinaturaSupported = notasResult.assinaturaSupported !== false;
     state.profiles = profiles;
+    state.epis = epiBundle.epis || [];
+    state.epiKits = epiBundle.kits || [];
+    state.epiSaidas = epiBundle.saidas || [];
+    state.epiSchemaReady = epiBundle.schemaReady !== false;
 
     // Atualiza o perfil atual caso o cargo tenha mudado no banco
     if (state.user) {
@@ -258,6 +283,12 @@ function renderApp() {
     return;
   }
 
+  const canSeeEpi = hasPermission(state.user.cargo, 'accessEpi');
+  if (state.route === 'epi' && !canSeeEpi) {
+    state.route = 'saidas';
+    window.location.hash = '#saidas';
+  }
+
   const mode = getMode();
   const isExpanded = state.sidenavExpanded;
 
@@ -285,7 +316,9 @@ function renderApp() {
         <nav class="sidenav__nav">
           ${renderNavItem('saidas', 'Saídas', ICONS.saidas)}
           ${renderNavItem('estoque', 'Estoque', ICONS.estoque)}
+          ${canSeeEpi ? renderNavItem('epi', 'EPI', ICONS.epi) : ''}
           ${renderNavItem('funcionarios', 'Funcionários', ICONS.funcionarios)}
+          ${renderNavItem('relatorio', 'Relatório', ICONS.relatorio)}
         </nav>
 
         <div class="sidenav__footer">
@@ -380,8 +413,12 @@ function getRouteTitle(route) {
       return 'Saídas';
     case 'estoque':
       return 'Estoque';
+    case 'epi':
+      return 'EPI';
     case 'funcionarios':
       return 'Funcionários';
+    case 'relatorio':
+      return 'Relatório';
     case 'configuracoes':
       return 'Configurações';
     default:
@@ -446,6 +483,10 @@ async function handleLogout() {
     state.saidas = [];
     state.saidasLegacyMode = false;
     state.expandedNotaIds.clear();
+    state.epis = [];
+    state.epiKits = [];
+    state.epiSaidas = [];
+    state.expandedEpiNotaIds.clear();
     state.profiles = [];
     showToast('Você saiu da sua conta.', 'info');
     renderApp();
@@ -465,8 +506,25 @@ function renderMainView() {
     case 'estoque':
       renderEstoqueView(container);
       break;
+    case 'epi':
+      if (hasPermission(state.user.cargo, 'accessEpi')) {
+        renderEpiView(container, {
+          state,
+          onRefresh: (silent = false) => refreshDataAndRender(silent),
+        });
+      } else {
+        renderSaidasView(container);
+      }
+      break;
     case 'funcionarios':
       renderFuncionariosView(container);
+      break;
+    case 'relatorio':
+      renderRelatorioView(container, {
+        state,
+        onRefresh: (silent = false) => refreshDataAndRender(silent),
+        onNavigate: (r) => navigateTo(r),
+      });
       break;
     case 'configuracoes':
       renderConfiguracoesView(container);
@@ -751,25 +809,15 @@ function buildNotaPreview(itens) {
 
 function renderSaidasView(container) {
   const notas = state.saidas || [];
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const notasHoje = notas.filter(
-    (n) => (n.data_saida || '').slice(0, 10) === todayStr
-  ).length;
-  const totalLinhasItens = notas.reduce(
-    (acc, n) => acc + (Array.isArray(n.itens) ? n.itens.length : 0),
-    0
-  );
-  const lowStockCount = state.materiais.filter(
-    (m) =>
-      Number(m.quantidade_atual) <= 0 ||
-      (Number(m.estoque_minimo) > 0 &&
-        Number(m.quantidade_atual) <= Number(m.estoque_minimo))
-  ).length;
+  const naoAssinadas = notas.filter((n) => !n.assinada);
+  const assinadas = notas.filter((n) => Boolean(n.assinada));
+  const activeTab = state.saidasSubTab === 'assinadas' ? 'assinadas' : 'nao_assinadas';
+  const baseList = activeTab === 'assinadas' ? assinadas : naoAssinadas;
 
   const query = state.filters.saidasSearch.trim().toLowerCase();
   const funcFilter = state.filters.saidasFuncionario;
 
-  const filtered = notas.filter((nota) => {
+  const filtered = baseList.filter((nota) => {
     if (funcFilter !== 'all' && nota.funcionario_id !== funcFilter) return false;
     if (!query) return true;
     const numStr = formatNotaNumero(nota.numero);
@@ -787,53 +835,58 @@ function renderSaidasView(container) {
 
   container.innerHTML = `
     <section class="page">
-      <div class="page-header">
-        <div>
-          <h1 class="page-title">Saídas</h1>
-          <p class="page-subtitle">Cada saída gera uma nota única com todos os materiais retirados pelo funcionário.</p>
-        </div>
+      <div class="page-header page-header--stacked">
+        <h1 class="page-title">Saídas</h1>
         <div class="page-actions">
-          <button type="button" class="btn btn--secondary" id="btn-refresh-saidas" title="Atualizar lista">
-            <span class="btn__icon">${ICONS.refresh}</span>
-            <span class="hide-sm">Atualizar</span>
-          </button>
           <button type="button" class="btn btn--primary" id="btn-nova-saida">
             <span class="btn__icon">${ICONS.plus}</span>
             <span>Registrar Saída</span>
+          </button>
+          <button type="button" class="btn btn--secondary" id="btn-refresh-saidas" title="Atualizar lista">
+            <span class="btn__icon">${ICONS.refresh}</span>
+            <span>Atualizar</span>
           </button>
         </div>
       </div>
 
       ${
-        state.saidasLegacyMode
+        state.saidasLegacyMode || !state.assinaturaSupported
           ? `
         <div class="demo-banner" style="border-radius: var(--radius-md); border: 1px solid var(--border);">
           <div class="demo-banner__text">
             <span class="demo-banner__dot"></span>
-            <span>Execute o SQL <code>supabase/migration_notas_saida.sql</code> no Supabase para ativar o banco de Notas de Saída e a edição de notas passadas.</span>
+            <span>Execute o SQL <code>supabase/migration_epi_relatorio_assinatura.sql</code> no Supabase para ativar Assinatura e Foto nas notas.</span>
           </div>
         </div>
       `
           : ''
       }
 
-      <div class="metrics-strip">
-        <div class="metric-card">
-          <span class="metric-card__label">Notas hoje</span>
-          <strong class="metric-card__value mono">${notasHoje}</strong>
-        </div>
-        <div class="metric-card">
-          <span class="metric-card__label">Total de notas</span>
-          <strong class="metric-card__value mono">${notas.length}</strong>
-        </div>
-        <div class="metric-card">
-          <span class="metric-card__label">Itens nas saídas</span>
-          <strong class="metric-card__value mono">${totalLinhasItens}</strong>
-        </div>
-        <div class="metric-card ${lowStockCount > 0 ? 'metric-card--alert' : ''}">
-          <span class="metric-card__label">Itens em alerta no estoque</span>
-          <strong class="metric-card__value mono">${lowStockCount}</strong>
-        </div>
+      <div class="top-tabs" role="tablist" aria-label="Status das Notas de Saída">
+        <button
+          type="button"
+          role="tab"
+          id="tab-notas-nao-assinadas"
+          class="top-tab ${activeTab === 'nao_assinadas' ? 'top-tab--active' : ''}"
+          data-saidas-tab="nao_assinadas"
+          aria-selected="${activeTab === 'nao_assinadas'}"
+        >
+          Notas não Assinadas
+          <span class="count-pill ${
+            naoAssinadas.length > 0 ? 'count-pill--warn' : ''
+          }">${naoAssinadas.length}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="tab-notas-assinadas"
+          class="top-tab ${activeTab === 'assinadas' ? 'top-tab--active' : ''}"
+          data-saidas-tab="assinadas"
+          aria-selected="${activeTab === 'assinadas'}"
+        >
+          Notas Assinadas
+          <span class="count-pill">${assinadas.length}</span>
+        </button>
       </div>
 
       <div class="panel">
@@ -869,10 +922,16 @@ function renderSaidasView(container) {
             ? `
           <div class="empty-state">
             <div class="empty-state__icon">${ICONS.receipt}</div>
-            <h3>Nenhuma nota de saída encontrada</h3>
+            <h3>${
+              activeTab === 'assinadas'
+                ? 'Nenhuma nota assinada encontrada'
+                : 'Nenhuma nota pendente de assinatura'
+            }</h3>
             <p>${
-              notas.length === 0
-                ? 'Clique em "Registrar Saída" para emitir a primeira nota de saída de materiais.'
+              baseList.length === 0
+                ? activeTab === 'assinadas'
+                  ? 'Quando uma nota for marcada como assinada, ela aparecerá aqui.'
+                  : 'Todas as notas já foram assinadas ou ainda não há saídas registradas.'
                 : 'Tente ajustar os filtros de busca.'
             }</p>
           </div>
@@ -913,6 +972,11 @@ function renderSaidasView(container) {
                             <span class="nota-count-pill mono">${escapeHtml(
                               itemCountLabel
                             )}</span>
+                            ${
+                              nota.foto_assinatura_url
+                                ? `<span class="status-pill status-pill--ok">Com foto</span>`
+                                : ''
+                            }
                           </div>
                           <div class="nota-card__preview">${escapeHtml(
                             buildNotaPreview(itens)
@@ -925,6 +989,34 @@ function renderSaidasView(container) {
                           formatDateTime(nota.data_saida)
                         )}</span>
                         <div class="row-actions">
+                          ${
+                            !nota.assinada
+                              ? `
+                            <button
+                              type="button"
+                              class="btn btn--xs btn--soft-success"
+                              data-sign-nota="${escapeHtml(nota.id)}"
+                              title="Marcar como assinada (opcionalmente anexar foto)"
+                            >
+                              <span class="btn__icon">${ICONS.checkCircle}</span>
+                              <span>Assinar</span>
+                            </button>
+                          `
+                              : ''
+                          }
+                          <button
+                            type="button"
+                            class="icon-btn"
+                            data-photo-nota="${escapeHtml(nota.id)}"
+                            title="${
+                              nota.foto_assinatura_url
+                                ? 'Ver ou trocar foto da nota'
+                                : 'Anexar foto da nota assinada'
+                            }"
+                            aria-label="Foto da nota"
+                          >
+                            ${ICONS.camera}
+                          </button>
                           <button
                             type="button"
                             class="btn btn--xs btn--soft-neutral"
@@ -1053,6 +1145,13 @@ function renderSaidasView(container) {
     .getElementById('btn-nova-saida')
     .addEventListener('click', () => openMovimentacaoModal('saida'));
 
+  container.querySelectorAll('[data-saidas-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.saidasSubTab = btn.dataset.saidasTab;
+      renderSaidasView(container);
+    });
+  });
+
   const searchInput = document.getElementById('filter-saidas-search');
   searchInput.addEventListener('input', (e) => {
     state.filters.saidasSearch = e.target.value;
@@ -1069,7 +1168,6 @@ function renderSaidasView(container) {
     renderSaidasView(container);
   });
 
-  // Expandir / recolher inline suavemente sem reconstruir o DOM
   container.querySelectorAll('[data-toggle-nota]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.dataset.toggleNota;
@@ -1084,6 +1182,20 @@ function renderSaidasView(container) {
         card.classList.toggle('nota-card--expanded', !expanded);
       }
       btn.setAttribute('aria-expanded', !expanded ? 'true' : 'false');
+    });
+  });
+
+  container.querySelectorAll('[data-sign-nota]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nota = state.saidas.find((n) => n.id === btn.dataset.signNota);
+      if (nota) openAssinarFotoModal(nota, { mode: 'sign' });
+    });
+  });
+
+  container.querySelectorAll('[data-photo-nota]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nota = state.saidas.find((n) => n.id === btn.dataset.photoNota);
+      if (nota) openAssinarFotoModal(nota, { mode: 'photo' });
     });
   });
 
@@ -1127,11 +1239,8 @@ function renderEstoqueView(container) {
 
   container.innerHTML = `
     <section class="page">
-      <div class="page-header">
-        <div>
-          <h1 class="page-title">Estoque</h1>
-          <p class="page-subtitle">Acompanhe saldos disponíveis, cadastre materiais e lance entradas no almoxarifado.</p>
-        </div>
+      <div class="page-header page-header--stacked">
+        <h1 class="page-title">Estoque</h1>
         <div class="page-actions">
           <button type="button" class="btn btn--secondary" id="btn-novo-material">
             <span class="btn__icon">${ICONS.plus}</span>
@@ -1542,11 +1651,8 @@ function renderFuncionariosView(container) {
 
   container.innerHTML = `
     <section class="page">
-      <div class="page-header">
-        <div>
-          <h1 class="page-title">Funcionários</h1>
-          <p class="page-subtitle">Cadastre os colaboradores da empresa para vincular nas retiradas de materiais (${activeCount} ativos).</p>
-        </div>
+      <div class="page-header page-header--stacked">
+        <h1 class="page-title">Funcionários</h1>
         <div class="page-actions">
           <button type="button" class="btn btn--primary" id="btn-novo-funcionario">
             <span class="btn__icon">${ICONS.plus}</span>
@@ -1717,11 +1823,8 @@ function renderConfiguracoesView(container) {
 
   container.innerHTML = `
     <section class="page">
-      <div class="page-header">
-        <div>
-          <h1 class="page-title">Configurações</h1>
-          <p class="page-subtitle">Personalize a aparência, confira seu cargo e gerencie permissões do aplicativo.</p>
-        </div>
+      <div class="page-header page-header--stacked">
+        <h1 class="page-title">Configurações</h1>
       </div>
 
       <div class="settings-grid">
@@ -2570,7 +2673,11 @@ function openNotaSaidaModal(nota) {
               formatNotaNumero(nota.numero)
             )}</div>
           </div>
-          <span class="status-pill status-pill--ok">Confirmada</span>
+          <span class="status-pill ${
+            nota.assinada ? 'status-pill--ok' : 'status-pill--warning'
+          }">
+            ${nota.assinada ? 'Assinada' : 'Não Assinada'}
+          </span>
         </div>
 
         <div class="receipt__meta-grid">
@@ -2588,6 +2695,13 @@ function openNotaSaidaModal(nota) {
             <span class="cell-secondary">Registrado por: ${escapeHtml(
               autor.nome || '—'
             )}</span>
+            ${
+              nota.assinada && nota.assinada_em
+                ? `<span class="cell-secondary">Assinada em: ${escapeHtml(
+                    formatDateTime(nota.assinada_em)
+                  )}</span>`
+                : ''
+            }
           </div>
         </div>
 
@@ -2645,10 +2759,35 @@ function openNotaSaidaModal(nota) {
         `
             : ''
         }
+
+        ${
+          nota.foto_assinatura_url
+            ? `
+          <div class="receipt__photo">
+            <span class="receipt__meta-label">Foto da Nota Assinada</span>
+            <a href="${escapeHtml(nota.foto_assinatura_url)}" target="_blank" rel="noopener">
+              <img src="${escapeHtml(nota.foto_assinatura_url)}" alt="Foto da nota assinada" class="receipt__photo-img" />
+            </a>
+          </div>
+        `
+            : ''
+        }
       </div>
 
       <div class="modal__footer modal__footer--split">
         <div class="row-actions">
+          <button
+            type="button"
+            class="btn ${nota.assinada ? 'btn--secondary' : 'btn--success'} btn--sm"
+            id="nota-modal-sign"
+          >
+            <span class="btn__icon">${ICONS.checkCircle}</span>
+            <span>${nota.assinada ? 'Marcar Não Assinada' : 'Marcar Assinada'}</span>
+          </button>
+          <button type="button" class="btn btn--secondary btn--sm" id="nota-modal-photo">
+            <span class="btn__icon">${ICONS.camera}</span>
+            <span>${nota.foto_assinatura_url ? 'Trocar Foto' : 'Foto'}</span>
+          </button>
           <button
             type="button"
             class="btn btn--secondary btn--sm"
@@ -2663,7 +2802,7 @@ function openNotaSaidaModal(nota) {
               ? `
             <button type="button" class="btn btn--danger btn--sm" id="nota-modal-delete">
               <span class="btn__icon">${ICONS.trash}</span>
-              <span>Apagar (Estornar)</span>
+              <span class="hide-sm">Apagar</span>
             </button>
           `
               : ''
@@ -2685,6 +2824,23 @@ function openNotaSaidaModal(nota) {
       modal.querySelector('#nota-modal-print').addEventListener('click', () => {
         window.print();
       });
+      modal.querySelector('#nota-modal-sign').addEventListener('click', async () => {
+        if (!nota.assinada) {
+          openAssinarFotoModal(nota, { mode: 'sign' });
+        } else {
+          try {
+            await atualizarAssinaturaNota(nota.id, { assinada: false }, 'saidas');
+            closeModal();
+            showToast(`Nota ${formatNotaNumero(nota.numero)} movida para Não Assinadas.`, 'info');
+            await refreshDataAndRender(true);
+          } catch (err) {
+            showToast(err.message || 'Erro ao atualizar status da nota.', 'error');
+          }
+        }
+      });
+      modal.querySelector('#nota-modal-photo').addEventListener('click', () => {
+        openAssinarFotoModal(nota, { mode: 'photo' });
+      });
       modal.querySelector('#nota-modal-edit').addEventListener('click', () => {
         openEditNotaSaida(nota);
       });
@@ -2692,6 +2848,142 @@ function openNotaSaidaModal(nota) {
       if (delBtn) {
         delBtn.addEventListener('click', () => handleApagarNotaSaida(nota));
       }
+    },
+  });
+}
+
+function openAssinarFotoModal(nota, { mode = 'sign' } = {}) {
+  const isSignFlow = mode === 'sign';
+
+  openModal({
+    title: isSignFlow
+      ? `Assinar Nota ${formatNotaNumero(nota.numero)}`
+      : `Foto da Nota ${formatNotaNumero(nota.numero)}`,
+    subtitle: isSignFlow
+      ? 'Anexe uma foto da nota assinada (opcional) ou confirme diretamente.'
+      : 'Envie ou substitua a foto da nota assinada.',
+    size: 'sm',
+    bodyHtml: `
+      <form id="nota-sign-form" class="form-stack">
+        ${
+          nota.foto_assinatura_url
+            ? `
+          <div class="receipt__photo">
+            <a href="${escapeHtml(nota.foto_assinatura_url)}" target="_blank" rel="noopener">
+              <img src="${escapeHtml(nota.foto_assinatura_url)}" alt="Foto atual da nota" class="receipt__photo-img" />
+            </a>
+          </div>
+        `
+            : ''
+        }
+
+        <div class="field">
+          <label for="nota-foto-file" class="field__label">
+            ${isSignFlow ? 'Foto da nota assinada (opcional)' : 'Selecionar foto (câmera ou galeria)'}
+          </label>
+          <input
+            type="file"
+            id="nota-foto-file"
+            class="input input--file"
+            accept="image/*"
+            ${isSignFlow ? '' : 'required'}
+          />
+        </div>
+
+        <div id="nota-foto-preview-wrap"></div>
+        <div id="nota-sign-fb" class="form-feedback"></div>
+
+        <div class="modal__footer">
+          ${
+            !isSignFlow && nota.foto_assinatura_url
+              ? '<button type="button" class="btn btn--ghost btn--sm" id="nota-foto-remove">Remover foto</button>'
+              : ''
+          }
+          <button type="button" class="btn btn--secondary" id="nota-sign-cancel">Cancelar</button>
+          <button type="submit" class="btn ${
+            isSignFlow ? 'btn--success' : 'btn--primary'
+          }" id="nota-sign-submit">
+            ${isSignFlow ? 'Confirmar Assinatura' : 'Salvar Foto'}
+          </button>
+        </div>
+      </form>
+    `,
+    onMount(modal) {
+      modal.querySelector('#nota-sign-cancel').addEventListener('click', () => closeModal());
+      const fileInput = modal.querySelector('#nota-foto-file');
+      const previewWrap = modal.querySelector('#nota-foto-preview-wrap');
+
+      fileInput.addEventListener('change', () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) {
+          previewWrap.innerHTML = '';
+          return;
+        }
+        const url = URL.createObjectURL(file);
+        previewWrap.innerHTML = `<img src="${url}" alt="Prévia" class="receipt__photo-img" />`;
+      });
+
+      const removeBtn = modal.querySelector('#nota-foto-remove');
+      if (removeBtn) {
+        removeBtn.addEventListener('click', async () => {
+          removeBtn.disabled = true;
+          try {
+            await atualizarAssinaturaNota(
+              nota.id,
+              { foto_assinatura_url: null },
+              'saidas'
+            );
+            closeModal();
+            showToast('Foto removida da nota.', 'info');
+            await refreshDataAndRender(true);
+          } catch (err) {
+            showToast(err.message || 'Erro ao remover foto.', 'error');
+            removeBtn.disabled = false;
+          }
+        });
+      }
+
+      modal.querySelector('#nota-sign-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fb = modal.querySelector('#nota-sign-fb');
+        const submit = modal.querySelector('#nota-sign-submit');
+        fb.className = 'form-feedback';
+        fb.textContent = '';
+
+        const file = fileInput.files && fileInput.files[0];
+        submit.disabled = true;
+        submit.textContent = file ? 'Enviando foto...' : 'Salvando...';
+
+        try {
+          let photoUrl = undefined;
+          if (file) {
+            photoUrl = await uploadNotaFoto(nota.id, file, 'saida');
+          }
+
+          await atualizarAssinaturaNota(
+            nota.id,
+            {
+              assinada: isSignFlow ? true : nota.assinada || Boolean(photoUrl),
+              ...(photoUrl !== undefined ? { foto_assinatura_url: photoUrl } : {}),
+            },
+            'saidas'
+          );
+
+          closeModal();
+          showToast(
+            isSignFlow
+              ? `Nota ${formatNotaNumero(nota.numero)} marcada como Assinada!`
+              : 'Foto da nota salva com sucesso!',
+            'success'
+          );
+          await refreshDataAndRender(true);
+        } catch (err) {
+          fb.className = 'form-feedback form-feedback--error';
+          fb.textContent = err.message || 'Erro ao salvar assinatura/foto.';
+          submit.disabled = false;
+          submit.textContent = isSignFlow ? 'Confirmar Assinatura' : 'Salvar Foto';
+        }
+      });
     },
   });
 }
