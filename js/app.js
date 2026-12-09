@@ -1241,16 +1241,6 @@ function renderEstoqueView(container) {
     <section class="page">
       <div class="page-header page-header--stacked">
         <h1 class="page-title">Estoque</h1>
-        <div class="page-actions">
-          <button type="button" class="btn btn--secondary" id="btn-novo-material">
-            <span class="btn__icon">${ICONS.plus}</span>
-            <span>Novo Material</span>
-          </button>
-          <button type="button" class="btn btn--success" id="btn-nova-entrada">
-            <span class="btn__icon">${ICONS.arrowDownLeft}</span>
-            <span>Registrar Entrada</span>
-          </button>
-        </div>
       </div>
 
       <div class="subtabs-bar">
@@ -1284,6 +1274,16 @@ function renderEstoqueView(container) {
       </div>
 
       <div class="panel" id="estoque-panel-body">
+        <div class="panel-actions-bar">
+          <button type="button" class="btn btn--secondary" id="btn-novo-material">
+            <span class="btn__icon">${ICONS.plus}</span>
+            <span>Novo Material</span>
+          </button>
+          <button type="button" class="btn btn--success" id="btn-nova-entrada">
+            <span class="btn__icon">${ICONS.arrowDownLeft}</span>
+            <span>Registrar Entrada</span>
+          </button>
+        </div>
         ${
           isMateriaisTab
             ? renderMateriaisTableMarkup()

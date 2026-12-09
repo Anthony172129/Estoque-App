@@ -2232,6 +2232,14 @@ code {
   gap: 12px;
 }
 
+.panel-actions-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 14px 16px 0;
+}
+
 .top-tabs {
   display: flex;
   align-items: center;
