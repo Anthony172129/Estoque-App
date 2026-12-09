@@ -1894,3 +1894,378 @@ code {
     align-items: flex-start;
   }
 }
+
+/* ==========================================================================
+   NOTAS DE SAÍDA (LISTA EXPANSÍVEL + NOTA COMPLETA TIPO CUPOM)
+   ========================================================================== */
+
+.text-right {
+  text-align: right;
+}
+
+.notas-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.nota-card {
+  border-bottom: 1px solid var(--border);
+  transition: background-color var(--transition-fast);
+}
+
+.nota-card:last-child {
+  border-bottom: none;
+}
+
+.nota-card__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+}
+
+.nota-card__header:hover {
+  background: var(--surface-subtle);
+}
+
+.nota-card__toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  color: inherit;
+}
+
+.nota-card__chevron {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), color var(--transition-fast);
+}
+
+.nota-card__chevron svg {
+  width: 16px;
+  height: 16px;
+}
+
+.nota-card--expanded .nota-card__chevron {
+  transform: rotate(90deg);
+  color: var(--accent-text);
+}
+
+.nota-num {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  flex-shrink: 0;
+}
+
+.nota-card__summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.nota-card__title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nota-count-pill {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--warning-text);
+  background: var(--warning-soft);
+  padding: 1px 8px;
+  border-radius: 999px;
+}
+
+.nota-card__preview {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nota-card__right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.nota-card__date {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+/* Acordeão suave usando grid-template-rows */
+.nota-card__collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 210ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nota-card--expanded .nota-card__collapse {
+  grid-template-rows: 1fr;
+}
+
+.nota-card__collapse-inner {
+  overflow: hidden;
+}
+
+.nota-card__body {
+  padding: 0 16px 14px 46px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nota-mini-table-wrap {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow-x: auto;
+}
+
+.nota-mini-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.nota-mini-table th {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
+
+.nota-mini-table th.text-right {
+  text-align: right;
+}
+
+.nota-mini-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.nota-mini-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.nota-card__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.nota-card__meta-info {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+/* Modal Nota Completa (Estilo Cupom / Comprovante) */
+.receipt {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.receipt__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.receipt__brand {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.receipt__number {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  margin-top: 2px;
+}
+
+.receipt__meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.receipt__meta-box {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.receipt__meta-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.receipt__divider {
+  border-top: 1.5px dashed var(--border-strong);
+}
+
+.receipt__table-wrap {
+  overflow-x: auto;
+}
+
+.receipt__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.receipt__table th {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
+
+.receipt__table th.text-right {
+  text-align: right;
+}
+
+.receipt__table td {
+  padding: 9px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.receipt__table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.receipt__totals {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.receipt__totals strong {
+  color: var(--text-primary);
+}
+
+.receipt__obs {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+}
+
+.receipt__obs p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.modal__footer--split {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-top: 16px;
+}
+
+@media (max-width: 767px) {
+  .nota-card__header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .nota-card__right {
+    justify-content: space-between;
+    padding-left: 30px;
+  }
+
+  .nota-card__body {
+    padding: 0 12px 12px 12px;
+  }
+
+  .receipt__meta-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .modal__footer--split {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+
+  .modal__footer--split .row-actions {
+    justify-content: flex-end;
+  }
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  #printable-receipt,
+  #printable-receipt * {
+    visibility: visible;
+  }
+  #printable-receipt {
+    position: fixed;
+    inset: 0;
+    background: #ffffff !important;
+    color: #111827 !important;
+    border: none !important;
+    padding: 20px !important;
+  }
+}

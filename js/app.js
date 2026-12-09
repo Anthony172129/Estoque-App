@@ -43,7 +43,10 @@ import {
   saveMaterial,
   listMovimentacoes,
   registrarMovimentacao,
-  registrarSaidaMultipla,
+  listNotasSaida,
+  criarNotaSaida,
+  atualizarNotaSaida,
+  apagarNotaSaida,
   estornarMovimentacao,
 } from './dataService.js';
 import {
@@ -74,6 +77,9 @@ const state = {
   materiais: [],
   funcionarios: [],
   movimentacoes: [],
+  saidas: [],
+  saidasLegacyMode: false,
+  expandedNotaIds: new Set(),
   profiles: [],
 
   // Filtros
@@ -201,15 +207,19 @@ async function bootstrap() {
 async function loadAllData() {
   state.loading = true;
   try {
-    const [materiais, funcionarios, movimentacoes, profiles] = await Promise.all([
-      listMateriais(),
-      listFuncionarios(),
-      listMovimentacoes(),
-      listProfiles(),
-    ]);
+    const [materiais, funcionarios, movimentacoes, notasResult, profiles] =
+      await Promise.all([
+        listMateriais(),
+        listFuncionarios(),
+        listMovimentacoes('entrada'),
+        listNotasSaida(),
+        listProfiles(),
+      ]);
     state.materiais = materiais;
     state.funcionarios = funcionarios;
     state.movimentacoes = movimentacoes;
+    state.saidas = notasResult.notas || [];
+    state.saidasLegacyMode = Boolean(notasResult.legacyMode);
     state.profiles = profiles;
 
     // Atualiza o perfil atual caso o cargo tenha mudado no banco
@@ -432,6 +442,9 @@ async function handleLogout() {
     state.materiais = [];
     state.funcionarios = [];
     state.movimentacoes = [];
+    state.saidas = [];
+    state.saidasLegacyMode = false;
+    state.expandedNotaIds.clear();
     state.profiles = [];
     showToast('Você saiu da sua conta.', 'info');
     renderApp();
@@ -717,14 +730,32 @@ function renderAuthScreen(root) {
 // VIEW 1: SAÍDAS DE MATERIAIS
 // ============================================================================
 
+function formatNotaNumero(numero) {
+  return `#${String(numero || 0).padStart(4, '0')}`;
+}
+
+function buildNotaPreview(itens) {
+  if (!Array.isArray(itens) || itens.length === 0) return 'Sem itens';
+  const names = itens
+    .slice(0, 2)
+    .map((i) => {
+      const mat = i.material || {};
+      const qty = formatNumber(i.quantidade);
+      return `${qty} ${mat.unidade || 'un'} ${mat.nome || 'Material'}`;
+    })
+    .join(', ');
+  const extra = itens.length - 2;
+  return extra > 0 ? `${names} +${extra}` : names;
+}
+
 function renderSaidasView(container) {
-  const saidas = state.movimentacoes.filter((m) => m.tipo === 'saida');
+  const notas = state.saidas || [];
   const todayStr = new Date().toISOString().slice(0, 10);
-  const saidasHoje = saidas.filter(
-    (s) => (s.data_movimentacao || '').slice(0, 10) === todayStr
+  const notasHoje = notas.filter(
+    (n) => (n.data_saida || '').slice(0, 10) === todayStr
   ).length;
-  const totalUnidadesRetiradas = saidas.reduce(
-    (acc, s) => acc + (Number(s.quantidade) || 0),
+  const totalLinhasItens = notas.reduce(
+    (acc, n) => acc + (Array.isArray(n.itens) ? n.itens.length : 0),
     0
   );
   const lowStockCount = state.materiais.filter(
@@ -737,24 +768,28 @@ function renderSaidasView(container) {
   const query = state.filters.saidasSearch.trim().toLowerCase();
   const funcFilter = state.filters.saidasFuncionario;
 
-  const filtered = saidas.filter((item) => {
-    if (funcFilter !== 'all' && item.funcionario_id !== funcFilter) return false;
+  const filtered = notas.filter((nota) => {
+    if (funcFilter !== 'all' && nota.funcionario_id !== funcFilter) return false;
     if (!query) return true;
-    const matName = (item.material && item.material.nome) || '';
-    const matCode = (item.material && item.material.codigo) || '';
-    const funcName = (item.funcionario && item.funcionario.nome) || '';
-    const obs = item.observacao || '';
-    return `${matName} ${matCode} ${funcName} ${obs}`.toLowerCase().includes(query);
+    const numStr = formatNotaNumero(nota.numero);
+    const funcName = (nota.funcionario && nota.funcionario.nome) || '';
+    const obs = nota.observacao || '';
+    const itensText = (nota.itens || [])
+      .map((i) => `${(i.material && i.material.codigo) || ''} ${(i.material && i.material.nome) || ''}`)
+      .join(' ');
+    return `${numStr} ${nota.numero || ''} ${funcName} ${obs} ${itensText}`
+      .toLowerCase()
+      .includes(query);
   });
 
-  const canReverse = hasPermission(state.user.cargo, 'reverseMovements');
+  const canDelete = hasPermission(state.user.cargo, 'reverseMovements');
 
   container.innerHTML = `
     <section class="page">
       <div class="page-header">
         <div>
           <h1 class="page-title">Saídas</h1>
-          <p class="page-subtitle">Registre retiradas de materiais vinculadas ao funcionário responsável.</p>
+          <p class="page-subtitle">Cada saída gera uma nota única com todos os materiais retirados pelo funcionário.</p>
         </div>
         <div class="page-actions">
           <button type="button" class="btn btn--secondary" id="btn-refresh-saidas" title="Atualizar lista">
@@ -768,18 +803,31 @@ function renderSaidasView(container) {
         </div>
       </div>
 
+      ${
+        state.saidasLegacyMode
+          ? `
+        <div class="demo-banner" style="border-radius: var(--radius-md); border: 1px solid var(--border);">
+          <div class="demo-banner__text">
+            <span class="demo-banner__dot"></span>
+            <span>Execute o SQL <code>supabase/migration_notas_saida.sql</code> no Supabase para ativar o banco de Notas de Saída e a edição de notas passadas.</span>
+          </div>
+        </div>
+      `
+          : ''
+      }
+
       <div class="metrics-strip">
         <div class="metric-card">
-          <span class="metric-card__label">Saídas hoje</span>
-          <strong class="metric-card__value mono">${saidasHoje}</strong>
+          <span class="metric-card__label">Notas hoje</span>
+          <strong class="metric-card__value mono">${notasHoje}</strong>
         </div>
         <div class="metric-card">
-          <span class="metric-card__label">Total de registros</span>
-          <strong class="metric-card__value mono">${saidas.length}</strong>
+          <span class="metric-card__label">Total de notas</span>
+          <strong class="metric-card__value mono">${notas.length}</strong>
         </div>
         <div class="metric-card">
-          <span class="metric-card__label">Qtd. total retirada</span>
-          <strong class="metric-card__value mono">${formatNumber(totalUnidadesRetiradas)}</strong>
+          <span class="metric-card__label">Itens nas saídas</span>
+          <strong class="metric-card__value mono">${totalLinhasItens}</strong>
         </div>
         <div class="metric-card ${lowStockCount > 0 ? 'metric-card--alert' : ''}">
           <span class="metric-card__label">Itens em alerta no estoque</span>
@@ -795,7 +843,7 @@ function renderSaidasView(container) {
               type="search"
               id="filter-saidas-search"
               class="input input--search"
-              placeholder="Buscar por material, código, funcionário ou observação..."
+              placeholder="Buscar por nº da nota, material, código, funcionário ou observação..."
               value="${escapeHtml(state.filters.saidasSearch)}"
             />
           </div>
@@ -819,94 +867,177 @@ function renderSaidasView(container) {
           filtered.length === 0
             ? `
           <div class="empty-state">
-            <div class="empty-state__icon">${ICONS.saidas}</div>
-            <h3>Nenhuma saída encontrada</h3>
+            <div class="empty-state__icon">${ICONS.receipt}</div>
+            <h3>Nenhuma nota de saída encontrada</h3>
             <p>${
-              saidas.length === 0
-                ? 'Clique em "Registrar Saída" para lançar a primeira retirada de material.'
+              notas.length === 0
+                ? 'Clique em "Registrar Saída" para emitir a primeira nota de saída de materiais.'
                 : 'Tente ajustar os filtros de busca.'
             }</p>
           </div>
         `
             : `
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Data / Hora</th>
-                  <th>Material</th>
-                  <th>Qtd.</th>
-                  <th>Funcionário (Retirou)</th>
-                  <th>Observação</th>
-                  <th>Registrado por</th>
-                  ${canReverse ? '<th class="col-actions">Ações</th>' : ''}
-                </tr>
-              </thead>
-              <tbody>
-                ${filtered
-                  .map((s) => {
-                    const mat = s.material || {};
-                    const func = s.funcionario || {};
-                    const autor = s.registrado_por_profile || {};
-                    return `
-                      <tr>
-                        <td class="mono text-nowrap">${escapeHtml(
-                          formatDateTime(s.data_movimentacao)
-                        )}</td>
-                        <td>
-                          <div class="cell-primary">${escapeHtml(
-                            mat.nome || 'Material removido'
+          <div class="notas-list" id="notas-list">
+            ${filtered
+              .map((nota) => {
+                const func = nota.funcionario || {};
+                const autor = nota.registrado_por_profile || {};
+                const itens = nota.itens || [];
+                const isExpanded = state.expandedNotaIds.has(nota.id);
+                const itemCountLabel =
+                  itens.length === 1 ? '1 item' : `${itens.length} itens`;
+                return `
+                  <article class="nota-card ${isExpanded ? 'nota-card--expanded' : ''}" data-nota-card="${escapeHtml(
+                  nota.id
+                )}">
+                    <div class="nota-card__header">
+                      <button
+                        type="button"
+                        class="nota-card__toggle"
+                        data-toggle-nota="${escapeHtml(nota.id)}"
+                        aria-expanded="${isExpanded ? 'true' : 'false'}"
+                        aria-label="Expandir ou recolher itens da nota ${escapeHtml(
+                          formatNotaNumero(nota.numero)
+                        )}"
+                      >
+                        <span class="nota-card__chevron">${ICONS.chevronRight}</span>
+                        <span class="nota-num mono">${escapeHtml(
+                          formatNotaNumero(nota.numero)
+                        )}</span>
+                        <div class="nota-card__summary">
+                          <div class="nota-card__title-row">
+                            <span class="cell-primary">${escapeHtml(
+                              func.nome || 'Funcionário não informado'
+                            )}</span>
+                            <span class="nota-count-pill mono">${escapeHtml(
+                              itemCountLabel
+                            )}</span>
+                          </div>
+                          <div class="nota-card__preview">${escapeHtml(
+                            buildNotaPreview(itens)
                           )}</div>
+                        </div>
+                      </button>
+
+                      <div class="nota-card__right">
+                        <span class="nota-card__date mono">${escapeHtml(
+                          formatDateTime(nota.data_saida)
+                        )}</span>
+                        <div class="row-actions">
+                          <button
+                            type="button"
+                            class="btn btn--xs btn--soft-neutral"
+                            data-open-nota="${escapeHtml(nota.id)}"
+                            title="Abrir nota completa"
+                          >
+                            <span class="btn__icon">${ICONS.receipt}</span>
+                            <span class="hide-sm">Nota</span>
+                          </button>
+                          <button
+                            type="button"
+                            class="icon-btn"
+                            data-edit-nota="${escapeHtml(nota.id)}"
+                            title="Editar nota de saída"
+                            aria-label="Editar nota"
+                            ${nota.legacy ? 'disabled' : ''}
+                          >
+                            ${ICONS.edit}
+                          </button>
                           ${
-                            mat.codigo
-                              ? `<div class="cell-secondary mono">${escapeHtml(
-                                  mat.codigo
-                                )}</div>`
-                              : ''
-                          }
-                        </td>
-                        <td class="mono text-nowrap">
-                          <span class="qty-chip qty-chip--out">-${escapeHtml(
-                            formatNumber(s.quantidade)
-                          )} ${escapeHtml(mat.unidade || 'un')}</span>
-                        </td>
-                        <td>
-                          <div class="cell-primary">${escapeHtml(
-                            func.nome || 'Não informado'
-                          )}</div>
-                          <div class="cell-secondary">${escapeHtml(
-                            [func.cargo, func.setor].filter(Boolean).join(' • ') || '—'
-                          )}</div>
-                        </td>
-                        <td class="cell-obs">${escapeHtml(s.observacao || '—')}</td>
-                        <td>
-                          <div class="cell-secondary">${escapeHtml(
-                            autor.nome || '—'
-                          )}</div>
-                        </td>
-                        ${
-                          canReverse
-                            ? `
-                          <td class="col-actions">
+                            canDelete
+                              ? `
                             <button
                               type="button"
                               class="icon-btn icon-btn--danger"
-                              data-estornar-id="${escapeHtml(s.id)}"
-                              title="Estornar saída e devolver ao estoque"
-                              aria-label="Estornar saída"
+                              data-delete-nota="${escapeHtml(nota.id)}"
+                              title="Apagar nota (Estornar itens ao estoque)"
+                              aria-label="Apagar e estornar nota"
                             >
-                              ${ICONS.undo}
+                              ${ICONS.trash}
                             </button>
-                          </td>
-                        `
-                            : ''
-                        }
-                      </tr>
-                    `;
-                  })
-                  .join('')}
-              </tbody>
-            </table>
+                          `
+                              : ''
+                          }
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="nota-card__collapse">
+                      <div class="nota-card__collapse-inner">
+                        <div class="nota-card__body">
+                          <div class="nota-mini-table-wrap">
+                            <table class="nota-mini-table">
+                              <thead>
+                                <tr>
+                                  <th>#</th>
+                                  <th>Código</th>
+                                  <th>Material</th>
+                                  <th class="text-right">Quantidade</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                ${itens
+                                  .map((item, idx) => {
+                                    const mat = item.material || {};
+                                    return `
+                                      <tr>
+                                        <td class="mono cell-secondary">${idx + 1}</td>
+                                        <td class="mono cell-secondary">${escapeHtml(
+                                          mat.codigo || '—'
+                                        )}</td>
+                                        <td class="cell-primary">${escapeHtml(
+                                          mat.nome || 'Material removido'
+                                        )}</td>
+                                        <td class="mono text-right text-nowrap">
+                                          <span class="qty-chip qty-chip--out">-${escapeHtml(
+                                            formatNumber(item.quantidade)
+                                          )} ${escapeHtml(mat.unidade || 'un')}</span>
+                                        </td>
+                                      </tr>
+                                    `;
+                                  })
+                                  .join('')}
+                              </tbody>
+                            </table>
+                          </div>
+
+                          <div class="nota-card__meta">
+                            <div class="nota-card__meta-info">
+                              <span><strong>Funcionário:</strong> ${escapeHtml(
+                                func.nome || '—'
+                              )}${
+                                func.cargo || func.setor
+                                  ? ` (${escapeHtml(
+                                      [func.cargo, func.setor].filter(Boolean).join(' • ')
+                                    )})`
+                                  : ''
+                              }</span>
+                              <span><strong>Registrado por:</strong> ${escapeHtml(
+                                autor.nome || '—'
+                              )}</span>
+                              ${
+                                nota.observacao
+                                  ? `<span><strong>Obs.:</strong> ${escapeHtml(
+                                      nota.observacao
+                                    )}</span>`
+                                  : ''
+                              }
+                            </div>
+                            <button
+                              type="button"
+                              class="btn btn--xs btn--secondary"
+                              data-open-nota="${escapeHtml(nota.id)}"
+                            >
+                              Abrir Nota Completa
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </article>
+                `;
+              })
+              .join('')}
           </div>
         `
         }
@@ -937,8 +1068,43 @@ function renderSaidasView(container) {
     renderSaidasView(container);
   });
 
-  container.querySelectorAll('[data-estornar-id]').forEach((btn) => {
-    btn.addEventListener('click', () => handleEstornar(btn.dataset.estornarId, 'saída'));
+  // Expandir / recolher inline suavemente sem reconstruir o DOM
+  container.querySelectorAll('[data-toggle-nota]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.toggleNota;
+      const card = container.querySelector(`[data-nota-card="${CSS.escape(id)}"]`);
+      const expanded = state.expandedNotaIds.has(id);
+      if (expanded) {
+        state.expandedNotaIds.delete(id);
+      } else {
+        state.expandedNotaIds.add(id);
+      }
+      if (card) {
+        card.classList.toggle('nota-card--expanded', !expanded);
+      }
+      btn.setAttribute('aria-expanded', !expanded ? 'true' : 'false');
+    });
+  });
+
+  container.querySelectorAll('[data-open-nota]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nota = state.saidas.find((n) => n.id === btn.dataset.openNota);
+      if (nota) openNotaSaidaModal(nota);
+    });
+  });
+
+  container.querySelectorAll('[data-edit-nota]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nota = state.saidas.find((n) => n.id === btn.dataset.editNota);
+      if (nota) openEditNotaSaida(nota);
+    });
+  });
+
+  container.querySelectorAll('[data-delete-nota]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nota = state.saidas.find((n) => n.id === btn.dataset.deleteNota);
+      if (nota) handleApagarNotaSaida(nota);
+    });
   });
 }
 
@@ -1334,9 +1500,9 @@ function renderFuncionariosView(container) {
   const statusFilter = state.filters.funcionariosStatus;
 
   const saidaCountByFunc = {};
-  state.movimentacoes.forEach((m) => {
-    if (m.tipo === 'saida' && m.funcionario_id) {
-      saidaCountByFunc[m.funcionario_id] = (saidaCountByFunc[m.funcionario_id] || 0) + 1;
+  state.saidas.forEach((n) => {
+    if (n.funcionario_id) {
+      saidaCountByFunc[n.funcionario_id] = (saidaCountByFunc[n.funcionario_id] || 0) + 1;
     }
   });
 
@@ -1822,7 +1988,12 @@ function openMovimentacaoModal(tipo, preselectedMaterialId = '') {
   }
 
   if (isSaida) {
-    openSaidaMultiplaModal(availableMateriais, activeFuncionarios, preselectedMaterialId);
+    openSaidaFormModal({
+      availableMateriais,
+      activeFuncionarios,
+      preselectedMaterialId,
+      existingNota: null,
+    });
     return;
   }
 
@@ -1951,30 +2122,95 @@ function openMovimentacaoModal(tipo, preselectedMaterialId = '') {
   });
 }
 
-function openSaidaMultiplaModal(availableMateriais, activeFuncionarios, preselectedMaterialId = '') {
+function openEditNotaSaida(nota) {
+  if (!nota) return;
+  if (nota.legacy) {
+    showToast(
+      'Execute o SQL supabase/migration_notas_saida.sql no Supabase para editar notas.',
+      'warning'
+    );
+    return;
+  }
+
+  // Inclui funcionários ativos + o funcionário original da nota (caso tenha sido desativado depois)
+  const funcionariosList = state.funcionarios.filter(
+    (f) => f.ativo || f.id === nota.funcionario_id
+  );
+
+  // Inclui materiais com saldo > 0 + materiais já presentes na nota (mesmo que saldo atual seja 0)
+  const existingMatIds = new Set((nota.itens || []).map((i) => i.material_id));
+  const availableMateriais = state.materiais.filter(
+    (m) => Number(m.quantidade_atual) > 0 || existingMatIds.has(m.id)
+  );
+
+  openSaidaFormModal({
+    availableMateriais,
+    activeFuncionarios: funcionariosList,
+    preselectedMaterialId: '',
+    existingNota: nota,
+  });
+}
+
+function openSaidaFormModal({
+  availableMateriais,
+  activeFuncionarios,
+  preselectedMaterialId = '',
+  existingNota = null,
+}) {
+  const isEdit = Boolean(existingNota);
   const materialById = new Map(availableMateriais.map((m) => [m.id, m]));
   let rowSeq = 0;
+
+  // Quantidade original desta nota por material (para calcular saldo máximo real durante edição)
+  const originalQtyByMat = new Map();
+  if (isEdit && Array.isArray(existingNota.itens)) {
+    existingNota.itens.forEach((item) => {
+      originalQtyByMat.set(
+        item.material_id,
+        Number(((originalQtyByMat.get(item.material_id) || 0) + Number(item.quantidade)).toFixed(2))
+      );
+    });
+  }
+
+  const getMaxAvailableForMat = (matId) => {
+    const mat = materialById.get(matId);
+    if (!mat) return 0;
+    const base = Number(mat.quantidade_atual) || 0;
+    const orig = originalQtyByMat.get(matId) || 0;
+    return Number((base + orig).toFixed(2));
+  };
 
   const buildMaterialOptions = (selectedId = '') => `
     <option value="">Selecione o material...</option>
     ${availableMateriais
-      .map(
-        (m) => `
+      .map((m) => {
+        const maxAvail = getMaxAvailableForMat(m.id);
+        return `
       <option value="${escapeHtml(m.id)}" ${selectedId === m.id ? 'selected' : ''}>
         ${escapeHtml(m.codigo ? `[${m.codigo}] ` : '')}${escapeHtml(
           m.nome
-        )} — Saldo: ${escapeHtml(formatNumber(m.quantidade_atual))} ${escapeHtml(
+        )} — Disponível: ${escapeHtml(formatNumber(maxAvail))} ${escapeHtml(
           m.unidade || 'un'
         )}
       </option>
-    `
-      )
+    `;
+      })
       .join('')}
   `;
 
+  const initialDateValue = isEdit
+    ? toLocalDateTimeInput(new Date(existingNota.data_saida))
+    : toLocalDateTimeInput();
+  const initialFuncId = isEdit ? existingNota.funcionario_id || '' : '';
+  const initialObs = isEdit ? existingNota.observacao || '' : '';
+
   openModal({
-    title: 'Registrar Saída de Materiais',
-    subtitle: 'Adicione um ou mais materiais retirados pelo mesmo funcionário.',
+    title: isEdit
+      ? `Editar Nota de Saída ${formatNotaNumero(existingNota.numero)}`
+      : 'Registrar Saída de Materiais',
+    subtitle: isEdit
+      ? 'Altere itens ou quantidades; o estoque será recalculado automaticamente.'
+      : 'Monte a nota adicionando quantos materiais forem retirados nesta saída.',
     size: 'lg',
     bodyHtml: `
       <form id="saida-form" class="form-stack">
@@ -1986,8 +2222,12 @@ function openSaidaMultiplaModal(availableMateriais, activeFuncionarios, preselec
               ${activeFuncionarios
                 .map(
                   (f) => `
-                <option value="${escapeHtml(f.id)}">
-                  ${escapeHtml(f.nome)}${f.cargo ? ` (${escapeHtml(f.cargo)})` : ''}
+                <option value="${escapeHtml(f.id)}" ${
+                    initialFuncId === f.id ? 'selected' : ''
+                  }>
+                  ${escapeHtml(f.nome)}${f.cargo ? ` (${escapeHtml(f.cargo)})` : ''}${
+                    !f.ativo ? ' [Inativo]' : ''
+                  }
                 </option>
               `
                 )
@@ -2001,7 +2241,7 @@ function openSaidaMultiplaModal(availableMateriais, activeFuncionarios, preselec
               type="datetime-local"
               id="saida-data"
               class="input"
-              value="${toLocalDateTimeInput()}"
+              value="${escapeHtml(initialDateValue)}"
               required
             />
           </div>
@@ -2009,7 +2249,7 @@ function openSaidaMultiplaModal(availableMateriais, activeFuncionarios, preselec
 
         <div class="saida-items">
           <div class="saida-items__head">
-            <span class="field__label">Itens da Saída *</span>
+            <span class="field__label">Itens da Nota *</span>
             <span class="saida-items__count" id="saida-items-count">1 item</span>
           </div>
 
@@ -2033,7 +2273,7 @@ function openSaidaMultiplaModal(availableMateriais, activeFuncionarios, preselec
             class="input textarea"
             rows="2"
             placeholder="Ex: Manutenção linha 2, kit EPI para obra..."
-          ></textarea>
+          >${escapeHtml(initialObs)}</textarea>
         </div>
 
         <div id="saida-feedback" class="form-feedback"></div>
@@ -2046,7 +2286,7 @@ function openSaidaMultiplaModal(availableMateriais, activeFuncionarios, preselec
             id="saida-submit"
             ${availableMateriais.length === 0 ? 'disabled' : ''}
           >
-            Confirmar Saída
+            ${isEdit ? 'Salvar Alterações' : 'Confirmar Saída'}
           </button>
         </div>
       </form>
@@ -2069,11 +2309,15 @@ function openSaidaMultiplaModal(availableMateriais, activeFuncionarios, preselec
           countEl.textContent = totalRows === 1 ? '1 item' : `${totalRows} itens`;
         }
         if (submitBtn && !submitBtn.dataset.submitting) {
-          submitBtn.textContent =
-            totalRows === 1 ? 'Confirmar Saída' : `Confirmar Saída (${totalRows} itens)`;
+          if (isEdit) {
+            submitBtn.textContent =
+              totalRows === 1 ? 'Salvar Alterações' : `Salvar Nota (${totalRows} itens)`;
+          } else {
+            submitBtn.textContent =
+              totalRows === 1 ? 'Confirmar Saída' : `Confirmar Saída (${totalRows} itens)`;
+          }
         }
 
-        // Calcula total solicitado por material para alertar se exceder o saldo
         const totals = new Map();
         rows.forEach((row) => {
           const matId = row.querySelector('.saida-item-material').value;
@@ -2102,20 +2346,22 @@ function openSaidaMultiplaModal(availableMateriais, activeFuncionarios, preselec
           }
 
           const totalRequested = totals.get(matId) || 0;
-          const available = Number(mat.quantidade_atual) || 0;
-          if (totalRequested > available) {
+          const maxAvailable = getMaxAvailableForMat(matId);
+          if (totalRequested > maxAvailable) {
             hint.textContent = `Excede o estoque! Total solicitado: ${formatNumber(
               totalRequested
-            )} ${mat.unidade} (disponível: ${formatNumber(available)} ${mat.unidade})`;
+            )} ${mat.unidade} (máx. disponível: ${formatNumber(maxAvailable)} ${
+              mat.unidade
+            })`;
             hint.className = 'saida-item-row__hint saida-item-row__hint--error';
           } else {
-            hint.textContent = `Disponível: ${formatNumber(available)} ${mat.unidade}`;
+            hint.textContent = `Disponível: ${formatNumber(maxAvailable)} ${mat.unidade}`;
             hint.className = 'saida-item-row__hint';
           }
         });
       };
 
-      const addItemRow = (selectedMatId = '', focusSelect = false) => {
+      const addItemRow = (selectedMatId = '', initialQty = '', focusSelect = false) => {
         rowSeq += 1;
         const row = document.createElement('div');
         row.className = 'saida-item-row';
@@ -2136,6 +2382,7 @@ function openSaidaMultiplaModal(availableMateriais, activeFuncionarios, preselec
               step="any"
               min="0.01"
               placeholder="Qtd."
+              value="${escapeHtml(initialQty)}"
               aria-label="Quantidade do item"
               required
             />
@@ -2151,8 +2398,12 @@ function openSaidaMultiplaModal(availableMateriais, activeFuncionarios, preselec
           <div class="saida-item-row__hint"></div>
         `;
 
-        row.querySelector('.saida-item-material').addEventListener('change', updateSummaryAndValidation);
-        row.querySelector('.saida-item-qty').addEventListener('input', updateSummaryAndValidation);
+        row
+          .querySelector('.saida-item-material')
+          .addEventListener('change', updateSummaryAndValidation);
+        row
+          .querySelector('.saida-item-qty')
+          .addEventListener('input', updateSummaryAndValidation);
         row.querySelector('.saida-item-row__remove').addEventListener('click', () => {
           if (listEl.querySelectorAll('.saida-item-row').length <= 1) return;
           row.remove();
@@ -2167,11 +2418,16 @@ function openSaidaMultiplaModal(availableMateriais, activeFuncionarios, preselec
         }
       };
 
-      // Primeira linha inicial (já seleciona o material caso aberto pelo botão rápido da tabela)
-      addItemRow(preselectedMaterialId, false);
+      if (isEdit && Array.isArray(existingNota.itens) && existingNota.itens.length > 0) {
+        existingNota.itens.forEach((item) => {
+          addItemRow(item.material_id, String(item.quantidade), false);
+        });
+      } else {
+        addItemRow(preselectedMaterialId, '', false);
+      }
 
       if (addBtn) {
-        addBtn.addEventListener('click', () => addItemRow('', true));
+        addBtn.addEventListener('click', () => addItemRow('', '', true));
       }
 
       const form = modal.querySelector('#saida-form');
@@ -2181,7 +2437,7 @@ function openSaidaMultiplaModal(availableMateriais, activeFuncionarios, preselec
         feedback.textContent = '';
 
         const funcionario_id = modal.querySelector('#saida-funcionario').value;
-        const data_movimentacao = modal.querySelector('#saida-data').value;
+        const data_saida = modal.querySelector('#saida-data').value;
         const observacao = modal.querySelector('#saida-obs').value;
 
         const rows = Array.from(listEl.querySelectorAll('.saida-item-row'));
@@ -2196,7 +2452,6 @@ function openSaidaMultiplaModal(availableMateriais, activeFuncionarios, preselec
           return;
         }
 
-        // Validação local de todos os itens antes de enviar
         const totals = new Map();
         for (let i = 0; i < itens.length; i += 1) {
           const item = itens[i];
@@ -2215,11 +2470,14 @@ function openSaidaMultiplaModal(availableMateriais, activeFuncionarios, preselec
 
         for (const [matId, totalQty] of totals.entries()) {
           const mat = materialById.get(matId);
-          if (mat && totalQty > Number(mat.quantidade_atual)) {
+          const maxAvail = getMaxAvailableForMat(matId);
+          if (mat && totalQty > maxAvail) {
             feedback.className = 'form-feedback form-feedback--error';
             feedback.textContent = `Estoque insuficiente para "${mat.nome}". Solicitado: ${formatNumber(
               totalQty
-            )} ${mat.unidade}, disponível: ${formatNumber(mat.quantidade_atual)} ${mat.unidade}.`;
+            )} ${mat.unidade}, máximo disponível: ${formatNumber(maxAvail)} ${
+              mat.unidade
+            }.`;
             return;
           }
         }
@@ -2229,26 +2487,231 @@ function openSaidaMultiplaModal(availableMateriais, activeFuncionarios, preselec
         submitBtn.textContent = 'Salvando...';
 
         try {
-          await registrarSaidaMultipla({
-            funcionario_id,
-            itens,
-            observacao,
-            data_movimentacao,
-          });
+          if (isEdit) {
+            await atualizarNotaSaida(existingNota.id, {
+              funcionario_id,
+              itens,
+              observacao,
+              data_saida,
+            });
+            closeModal();
+            showToast(
+              `Nota ${formatNotaNumero(existingNota.numero)} atualizada e estoque recalculado!`,
+              'success'
+            );
+          } else {
+            await criarNotaSaida({
+              funcionario_id,
+              itens,
+              observacao,
+              data_saida,
+            });
+            closeModal();
+            showToast(
+              itens.length === 1
+                ? 'Nota de saída registrada e estoque atualizado!'
+                : `Nota de saída (${itens.length} itens) registrada e estoque atualizado!`,
+              'success'
+            );
+          }
+          await refreshDataAndRender(true);
+        } catch (err) {
+          feedback.className = 'form-feedback form-feedback--error';
+          feedback.textContent = err.message || 'Erro ao salvar nota de saída.';
+          submitBtn.disabled = false;
+          delete submitBtn.dataset.submitting;
+          updateSummaryAndValidation();
+        }
+      });
+    },
+  });
+}
+
+function openNotaSaidaModal(nota) {
+  const func = nota.funcionario || {};
+  const autor = nota.registrado_por_profile || {};
+  const itens = nota.itens || [];
+  const totalUnidades = itens.reduce((acc, i) => acc + (Number(i.quantidade) || 0), 0);
+  const canDelete = hasPermission(state.user.cargo, 'reverseMovements');
+
+  openModal({
+    title: `Nota de Saída ${formatNotaNumero(nota.numero)}`,
+    subtitle: `Emitida em ${formatDateTime(nota.data_saida)}`,
+    size: 'lg',
+    bodyHtml: `
+      <div class="receipt" id="printable-receipt">
+        <div class="receipt__head">
+          <div>
+            <div class="receipt__brand">ALMOXARIFADO • COMPROVANTE DE SAÍDA</div>
+            <div class="receipt__number mono">NOTA ${escapeHtml(
+              formatNotaNumero(nota.numero)
+            )}</div>
+          </div>
+          <span class="status-pill status-pill--ok">Confirmada</span>
+        </div>
+
+        <div class="receipt__meta-grid">
+          <div class="receipt__meta-box">
+            <span class="receipt__meta-label">Funcionário (Retirou)</span>
+            <strong>${escapeHtml(func.nome || 'Não informado')}</strong>
+            <span class="cell-secondary">${escapeHtml(
+              [func.matricula, func.cargo, func.setor].filter(Boolean).join(' • ') || '—'
+            )}</span>
+          </div>
+
+          <div class="receipt__meta-box">
+            <span class="receipt__meta-label">Data / Hora e Responsável</span>
+            <strong class="mono">${escapeHtml(formatDateTime(nota.data_saida))}</strong>
+            <span class="cell-secondary">Registrado por: ${escapeHtml(
+              autor.nome || '—'
+            )}</span>
+          </div>
+        </div>
+
+        <div class="receipt__divider"></div>
+
+        <div class="receipt__table-wrap">
+          <table class="receipt__table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Código</th>
+                <th>Descrição do Material</th>
+                <th class="text-right">Quantidade</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${itens
+                .map((item, idx) => {
+                  const mat = item.material || {};
+                  return `
+                    <tr>
+                      <td class="mono cell-secondary">${String(idx + 1).padStart(2, '0')}</td>
+                      <td class="mono cell-secondary">${escapeHtml(mat.codigo || '—')}</td>
+                      <td class="cell-primary">${escapeHtml(
+                        mat.nome || 'Material removido'
+                      )}</td>
+                      <td class="mono text-right text-nowrap">
+                        <strong>${escapeHtml(formatNumber(item.quantidade))}</strong>
+                        <span class="unit-label">${escapeHtml(mat.unidade || 'un')}</span>
+                      </td>
+                    </tr>
+                  `;
+                })
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="receipt__divider"></div>
+
+        <div class="receipt__totals">
+          <span>Total de itens diferentes: <strong class="mono">${itens.length}</strong></span>
+          <span>Soma das quantidades: <strong class="mono">${escapeHtml(
+            formatNumber(totalUnidades)
+          )}</strong></span>
+        </div>
+
+        ${
+          nota.observacao
+            ? `
+          <div class="receipt__obs">
+            <span class="receipt__meta-label">Destino / Observação</span>
+            <p>${escapeHtml(nota.observacao)}</p>
+          </div>
+        `
+            : ''
+        }
+      </div>
+
+      <div class="modal__footer modal__footer--split">
+        <div class="row-actions">
+          <button
+            type="button"
+            class="btn btn--secondary btn--sm"
+            id="nota-modal-edit"
+            ${nota.legacy ? 'disabled' : ''}
+          >
+            <span class="btn__icon">${ICONS.edit}</span>
+            <span>Editar</span>
+          </button>
+          ${
+            canDelete
+              ? `
+            <button type="button" class="btn btn--danger btn--sm" id="nota-modal-delete">
+              <span class="btn__icon">${ICONS.trash}</span>
+              <span>Apagar (Estornar)</span>
+            </button>
+          `
+              : ''
+          }
+        </div>
+        <div class="row-actions">
+          <button type="button" class="btn btn--secondary btn--sm" id="nota-modal-print">
+            <span class="btn__icon">${ICONS.printer}</span>
+            <span class="hide-sm">Imprimir</span>
+          </button>
+          <button type="button" class="btn btn--primary btn--sm" id="nota-modal-close">
+            Fechar
+          </button>
+        </div>
+      </div>
+    `,
+    onMount(modal) {
+      modal.querySelector('#nota-modal-close').addEventListener('click', () => closeModal());
+      modal.querySelector('#nota-modal-print').addEventListener('click', () => {
+        window.print();
+      });
+      modal.querySelector('#nota-modal-edit').addEventListener('click', () => {
+        openEditNotaSaida(nota);
+      });
+      const delBtn = modal.querySelector('#nota-modal-delete');
+      if (delBtn) {
+        delBtn.addEventListener('click', () => handleApagarNotaSaida(nota));
+      }
+    },
+  });
+}
+
+function handleApagarNotaSaida(nota) {
+  const qtdItens = (nota.itens || []).length;
+  const itensTexto = qtdItens === 1 ? '1 item será devolvido' : `todos os ${qtdItens} itens serão devolvidos`;
+
+  openModal({
+    title: `Apagar Nota ${formatNotaNumero(nota.numero)}?`,
+    subtitle: 'Apagar uma nota faz o estorno automático no estoque.',
+    size: 'sm',
+    bodyHtml: `
+      <p class="confirm-text">
+        Tem certeza que deseja apagar a <strong>Nota ${escapeHtml(
+          formatNotaNumero(nota.numero)
+        )}</strong>? Ao confirmar, <strong>${escapeHtml(
+      itensTexto
+    )}</strong> ao saldo do almoxarifado.
+      </p>
+      <div class="modal__footer">
+        <button type="button" class="btn btn--secondary" id="nota-del-cancel">Cancelar</button>
+        <button type="button" class="btn btn--danger" id="nota-del-confirm">Sim, Apagar e Estornar</button>
+      </div>
+    `,
+    onMount(modal) {
+      modal.querySelector('#nota-del-cancel').addEventListener('click', () => closeModal());
+      modal.querySelector('#nota-del-confirm').addEventListener('click', async () => {
+        const btn = modal.querySelector('#nota-del-confirm');
+        btn.disabled = true;
+        btn.textContent = 'Estornando...';
+        try {
+          await apagarNotaSaida(nota);
+          state.expandedNotaIds.delete(nota.id);
           closeModal();
           showToast(
-            itens.length === 1
-              ? 'Saída registrada e estoque atualizado!'
-              : `Saída registrada (${itens.length} itens) e estoque atualizado!`,
+            `Nota ${formatNotaNumero(nota.numero)} apagada e itens estornados ao estoque!`,
             'success'
           );
           await refreshDataAndRender(true);
         } catch (err) {
-          feedback.className = 'form-feedback form-feedback--error';
-          feedback.textContent = err.message || 'Erro ao registrar saída.';
-          submitBtn.disabled = false;
-          delete submitBtn.dataset.submitting;
-          updateSummaryAndValidation();
+          closeModal();
+          showToast(err.message || 'Erro ao apagar nota de saída.', 'error');
         }
       });
     },

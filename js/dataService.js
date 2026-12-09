@@ -205,31 +205,35 @@ function createInitialDemoDb() {
         data_movimentacao: new Date(now - 26 * hour).toISOString(),
         created_at: new Date(now - 26 * hour).toISOString(),
       },
+    ],
+    saidas: [
       {
-        id: 'demo-mov-3',
-        tipo: 'saida',
-        material_id: mat1,
-        quantidade: 8,
+        id: 'demo-nota-1',
+        numero: 1,
         funcionario_id: func1,
-        fornecedor: null,
-        observacao: 'Equipe de manutenção turno manhã',
+        observacao: 'Kit EPI + consumíveis equipe de manutenção turno manhã',
         registrado_por: almoxId,
-        data_movimentacao: new Date(now - 10 * hour).toISOString(),
+        data_saida: new Date(now - 10 * hour).toISOString(),
         created_at: new Date(now - 10 * hour).toISOString(),
+        itens: [
+          { id: 'demo-ni-1', material_id: mat1, quantidade: 8, ordem: 0 },
+          { id: 'demo-ni-2', material_id: mat2, quantidade: 2, ordem: 1 },
+        ],
       },
       {
-        id: 'demo-mov-4',
-        tipo: 'saida',
-        material_id: mat3,
-        quantidade: 15,
+        id: 'demo-nota-2',
+        numero: 2,
         funcionario_id: func3,
-        fornecedor: null,
         observacao: 'Montagem de estrutura metálica setor B',
         registrado_por: adminId,
-        data_movimentacao: new Date(now - 3 * hour).toISOString(),
+        data_saida: new Date(now - 3 * hour).toISOString(),
         created_at: new Date(now - 3 * hour).toISOString(),
+        itens: [
+          { id: 'demo-ni-3', material_id: mat3, quantidade: 15, ordem: 0 },
+        ],
       },
     ],
+    nextNotaNumero: 3,
   };
 }
 
@@ -237,7 +241,46 @@ function loadDemoDb() {
   try {
     const raw = localStorage.getItem(DEMO_DB_KEY);
     if (raw) {
-      return JSON.parse(raw);
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed.saidas)) {
+        // Migra saídas antigas do demo local para notas agrupadas
+        let nextNum = 1;
+        const grouped = new Map();
+        const remainingMovs = [];
+        (parsed.movimentacoes || []).forEach((m) => {
+          if (m.tipo !== 'saida') {
+            remainingMovs.push(m);
+            return;
+          }
+          const key =
+            m.grupo_id ||
+            `${m.funcionario_id}|${(m.data_movimentacao || '').slice(0, 19)}|${m.observacao || ''}`;
+          if (!grouped.has(key)) {
+            grouped.set(key, {
+              id: generateId(),
+              numero: nextNum++,
+              funcionario_id: m.funcionario_id,
+              observacao: m.observacao || null,
+              registrado_por: m.registrado_por || null,
+              data_saida: m.data_movimentacao || m.created_at,
+              created_at: m.created_at || new Date().toISOString(),
+              itens: [],
+            });
+          }
+          const nota = grouped.get(key);
+          nota.itens.push({
+            id: generateId(),
+            material_id: m.material_id,
+            quantidade: Number(m.quantidade),
+            ordem: nota.itens.length,
+          });
+        });
+        parsed.movimentacoes = remainingMovs;
+        parsed.saidas = Array.from(grouped.values());
+        parsed.nextNotaNumero = nextNum;
+        saveDemoDb(parsed);
+      }
+      return parsed;
     }
   } catch {
     // Fallback
@@ -868,34 +911,195 @@ export async function registrarMovimentacao({
   return data;
 }
 
-export async function registrarSaidaMultipla({
-  funcionario_id,
-  itens,
-  observacao = null,
-  data_movimentacao = null,
-}) {
-  if (!funcionario_id) {
-    throw new Error('Selecione o funcionário responsável pela saída.');
-  }
-  if (!Array.isArray(itens) || itens.length === 0) {
-    throw new Error('Adicione pelo menos um material na saída.');
-  }
+// ============================================================================
+// NOTAS DE SAÍDA (1 NOTA COM MÚLTIPLOS ITENS + EDITAR + APAGAR/ESTORNAR)
+// ============================================================================
 
-  const normalizedItems = itens.map((item, idx) => {
+function normalizeNotaItens(itens) {
+  if (!Array.isArray(itens) || itens.length === 0) {
+    throw new Error('Adicione pelo menos um item na nota de saída.');
+  }
+  return itens.map((item, idx) => {
     const qty = Number(item.quantidade);
     if (!item.material_id) {
-      throw new Error(`Selecione o material no item ${idx + 1}.`);
+      throw new Error(`Selecione o material no item #${idx + 1}.`);
     }
     if (!Number.isFinite(qty) || qty <= 0) {
-      throw new Error(`Informe uma quantidade válida no item ${idx + 1}.`);
+      throw new Error(`Informe uma quantidade válida no item #${idx + 1}.`);
     }
     return {
       material_id: item.material_id,
       quantidade: Number(qty.toFixed(2)),
     };
   });
+}
 
-  // Agrupa quantidades por material para validar saldo total antes de gravar
+function isMissingNotasSchemaError(error) {
+  if (!error) return false;
+  const msg = String(error.message || '').toLowerCase();
+  return (
+    error.code === '42P01' ||
+    error.code === 'PGRST205' ||
+    error.code === 'PGRST202' ||
+    error.code === '42883' ||
+    msg.includes('could not find the table') ||
+    msg.includes('could not find the function') ||
+    msg.includes('relation "public.saidas" does not exist') ||
+    msg.includes('criar_nota_saida') ||
+    msg.includes('atualizar_nota_saida') ||
+    msg.includes('apagar_nota_saida')
+  );
+}
+
+function groupLegacyMovimentacoesIntoNotas(legacySaidas) {
+  const groups = new Map();
+  const sortedAsc = [...legacySaidas].sort(
+    (a, b) => new Date(a.data_movimentacao) - new Date(b.data_movimentacao)
+  );
+  let seq = 1;
+
+  for (const m of sortedAsc) {
+    const key = `${m.funcionario_id || 'none'}|${(m.data_movimentacao || '').slice(
+      0,
+      19
+    )}|${m.registrado_por || ''}|${m.observacao || ''}`;
+    if (!groups.has(key)) {
+      groups.set(key, {
+        id: `legacy-${m.id}`,
+        numero: seq++,
+        funcionario_id: m.funcionario_id,
+        funcionario: m.funcionario || null,
+        observacao: m.observacao || null,
+        registrado_por: m.registrado_por || null,
+        registrado_por_profile: m.registrado_por_profile || null,
+        data_saida: m.data_movimentacao,
+        created_at: m.created_at,
+        legacy: true,
+        legacyMovIds: [],
+        itens: [],
+      });
+    }
+    const nota = groups.get(key);
+    nota.legacyMovIds.push(m.id);
+    nota.itens.push({
+      id: m.id,
+      material_id: m.material_id,
+      quantidade: Number(m.quantidade),
+      ordem: nota.itens.length,
+      material: m.material || null,
+    });
+  }
+
+  return Array.from(groups.values()).sort(
+    (a, b) => new Date(b.data_saida) - new Date(a.data_saida)
+  );
+}
+
+export async function listNotasSaida() {
+  if (currentMode === 'demo') {
+    const db = loadDemoDb();
+    const notas = (db.saidas || [])
+      .map((nota) => {
+        const func = db.funcionarios.find((f) => f.id === nota.funcionario_id) || null;
+        const autor = db.profiles.find((p) => p.id === nota.registrado_por) || null;
+        const itens = [...(nota.itens || [])]
+          .sort((a, b) => (a.ordem || 0) - (b.ordem || 0))
+          .map((item) => {
+            const mat = db.materiais.find((m) => m.id === item.material_id) || null;
+            return {
+              ...item,
+              quantidade: Number(item.quantidade),
+              material: mat
+                ? { id: mat.id, codigo: mat.codigo, nome: mat.nome, unidade: mat.unidade }
+                : null,
+            };
+          });
+        return {
+          ...nota,
+          funcionario: func
+            ? {
+                id: func.id,
+                nome: func.nome,
+                matricula: func.matricula,
+                cargo: func.cargo,
+                setor: func.setor,
+              }
+            : null,
+          registrado_por_profile: autor
+            ? { id: autor.id, nome: autor.nome, cargo: autor.cargo }
+            : null,
+          itens,
+          legacy: false,
+        };
+      })
+      .sort((a, b) => new Date(b.data_saida) - new Date(a.data_saida));
+
+    return { notas, legacyMode: false };
+  }
+
+  const { data, error } = await supabaseClient
+    .from('saidas')
+    .select(
+      `
+      id,
+      numero,
+      funcionario_id,
+      observacao,
+      registrado_por,
+      data_saida,
+      created_at,
+      updated_at,
+      funcionario:funcionarios ( id, nome, matricula, cargo, setor ),
+      registrado_por_profile:profiles!saidas_registrado_por_fkey ( id, nome, cargo ),
+      itens:saida_itens (
+        id,
+        material_id,
+        quantidade,
+        ordem,
+        material:materiais ( id, codigo, nome, unidade )
+      )
+    `
+    )
+    .order('data_saida', { ascending: false })
+    .limit(200);
+
+  if (error) {
+    if (isMissingNotasSchemaError(error)) {
+      const legacySaidas = await listMovimentacoes('saida');
+      return {
+        notas: groupLegacyMovimentacoesIntoNotas(legacySaidas),
+        legacyMode: true,
+      };
+    }
+    throw new Error(translateSupabaseError(error));
+  }
+
+  const notas = (data || []).map((n) => ({
+    ...n,
+    itens: [...(n.itens || [])]
+      .sort((a, b) => (a.ordem || 0) - (b.ordem || 0))
+      .map((i) => ({ ...i, quantidade: Number(i.quantidade) })),
+    legacy: false,
+  }));
+
+  return { notas, legacyMode: false };
+}
+
+export async function criarNotaSaida({
+  funcionario_id,
+  itens,
+  observacao = null,
+  data_saida = null,
+}) {
+  if (!funcionario_id) {
+    throw new Error('Selecione o funcionário responsável pela saída.');
+  }
+  const normalizedItems = normalizeNotaItens(itens);
+  const isoDate = data_saida
+    ? new Date(data_saida).toISOString()
+    : new Date().toISOString();
+  const cleanObs = observacao ? observacao.trim() : null;
+
   const totalsByMaterial = new Map();
   for (const item of normalizedItems) {
     totalsByMaterial.set(
@@ -904,15 +1108,9 @@ export async function registrarSaidaMultipla({
     );
   }
 
-  const isoDate = data_movimentacao
-    ? new Date(data_movimentacao).toISOString()
-    : new Date().toISOString();
-  const cleanObs = observacao ? observacao.trim() : null;
-
   if (currentMode === 'demo') {
     const db = loadDemoDb();
     const user = getDemoSessionUser();
-    const grupoId = generateId();
 
     for (const [matId, totalQty] of totalsByMaterial.entries()) {
       const material = db.materiais.find((m) => m.id === matId);
@@ -931,53 +1129,44 @@ export async function registrarSaidaMultipla({
       );
     }
 
-    const created = normalizedItems.map((item) => {
-      const mov = {
+    const numero = db.nextNotaNumero || (db.saidas ? db.saidas.length + 1 : 1);
+    db.nextNotaNumero = numero + 1;
+
+    const nota = {
+      id: generateId(),
+      numero,
+      funcionario_id,
+      observacao: cleanObs,
+      registrado_por: user ? user.id : null,
+      data_saida: isoDate,
+      created_at: new Date().toISOString(),
+      itens: normalizedItems.map((item, ordem) => ({
         id: generateId(),
-        tipo: 'saida',
         material_id: item.material_id,
         quantidade: item.quantidade,
-        funcionario_id,
-        fornecedor: null,
-        observacao: cleanObs,
-        registrado_por: user ? user.id : null,
-        data_movimentacao: isoDate,
-        grupo_id: grupoId,
-        created_at: new Date().toISOString(),
-      };
-      db.movimentacoes.push(mov);
-      return mov;
-    });
-
+        ordem,
+      })),
+    };
+    db.saidas = db.saidas || [];
+    db.saidas.push(nota);
     saveDemoDb(db);
-    return created;
+    return nota.id;
   }
 
-  // Tenta usar a função RPC atômica (se a migração já tiver sido executada no Supabase)
-  const { data, error } = await supabaseClient.rpc('registrar_saida_multipla', {
+  const { data, error } = await supabaseClient.rpc('criar_nota_saida', {
     p_funcionario_id: funcionario_id,
     p_itens: normalizedItems,
     p_observacao: cleanObs,
-    p_data_movimentacao: isoDate,
+    p_data_saida: isoDate,
   });
 
-  if (!error) {
-    return data || [];
-  }
+  if (!error) return data;
 
-  // Fallback compatível caso o banco ainda esteja só com o schema inicial
-  const errMsg = String(error.message || '').toLowerCase();
-  const isMissingRpc =
-    error.code === 'PGRST202' ||
-    error.code === '42883' ||
-    errMsg.includes('could not find the function') ||
-    errMsg.includes('registrar_saida_multipla');
-
-  if (!isMissingRpc) {
+  if (!isMissingNotasSchemaError(error)) {
     throw new Error(translateSupabaseError(error));
   }
 
-  // Valida saldos atualizados no banco antes de registrar cada item
+  // Fallback legado caso a migração SQL das notas ainda não tenha sido aplicada
   const matIds = Array.from(totalsByMaterial.keys());
   const { data: freshMaterials, error: matErr } = await supabaseClient
     .from('materiais')
@@ -996,9 +1185,8 @@ export async function registrarSaidaMultipla({
     }
   }
 
-  const results = [];
   for (const item of normalizedItems) {
-    const mov = await registrarMovimentacao({
+    await registrarMovimentacao({
       tipo: 'saida',
       material_id: item.material_id,
       quantidade: item.quantidade,
@@ -1006,9 +1194,140 @@ export async function registrarSaidaMultipla({
       observacao: cleanObs,
       data_movimentacao: isoDate,
     });
-    results.push(mov);
   }
-  return results;
+  return null;
+}
+
+export async function atualizarNotaSaida(
+  saidaId,
+  { funcionario_id, itens, observacao = null, data_saida = null }
+) {
+  if (!funcionario_id) {
+    throw new Error('Selecione o funcionário responsável pela saída.');
+  }
+  const normalizedItems = normalizeNotaItens(itens);
+  const isoDate = data_saida
+    ? new Date(data_saida).toISOString()
+    : new Date().toISOString();
+  const cleanObs = observacao ? observacao.trim() : null;
+
+  if (currentMode === 'demo') {
+    const db = loadDemoDb();
+    const nota = (db.saidas || []).find((n) => n.id === saidaId);
+    if (!nota) throw new Error('Nota de saída não encontrada.');
+
+    const oldTotals = new Map();
+    (nota.itens || []).forEach((i) => {
+      oldTotals.set(
+        i.material_id,
+        Number(((oldTotals.get(i.material_id) || 0) + Number(i.quantidade)).toFixed(2))
+      );
+    });
+
+    const newTotals = new Map();
+    normalizedItems.forEach((i) => {
+      newTotals.set(
+        i.material_id,
+        Number(((newTotals.get(i.material_id) || 0) + i.quantidade).toFixed(2))
+      );
+    });
+
+    const allMatIds = new Set([...oldTotals.keys(), ...newTotals.keys()]);
+    for (const matId of allMatIds) {
+      const delta = Number(
+        ((newTotals.get(matId) || 0) - (oldTotals.get(matId) || 0)).toFixed(2)
+      );
+      if (delta === 0) continue;
+      const mat = db.materiais.find((m) => m.id === matId);
+      if (!mat) throw new Error('Um dos materiais selecionados não foi encontrado.');
+      if (delta > 0 && Number(mat.quantidade_atual) < delta) {
+        throw new Error(
+          `Estoque insuficiente para "${mat.nome}". Faltam ${Number(
+            (delta - Number(mat.quantidade_atual)).toFixed(2)
+          )} ${mat.unidade} (disponível: ${mat.quantidade_atual} ${mat.unidade}).`
+        );
+      }
+    }
+
+    for (const matId of allMatIds) {
+      const delta = Number(
+        ((newTotals.get(matId) || 0) - (oldTotals.get(matId) || 0)).toFixed(2)
+      );
+      if (delta === 0) continue;
+      const mat = db.materiais.find((m) => m.id === matId);
+      mat.quantidade_atual = Number((Number(mat.quantidade_atual) - delta).toFixed(2));
+    }
+
+    nota.funcionario_id = funcionario_id;
+    nota.observacao = cleanObs;
+    nota.data_saida = isoDate;
+    nota.itens = normalizedItems.map((item, ordem) => ({
+      id: generateId(),
+      material_id: item.material_id,
+      quantidade: item.quantidade,
+      ordem,
+    }));
+
+    saveDemoDb(db);
+    return nota.id;
+  }
+
+  const { data, error } = await supabaseClient.rpc('atualizar_nota_saida', {
+    p_saida_id: saidaId,
+    p_funcionario_id: funcionario_id,
+    p_itens: normalizedItems,
+    p_observacao: cleanObs,
+    p_data_saida: isoDate,
+  });
+
+  if (error) {
+    if (isMissingNotasSchemaError(error)) {
+      throw new Error(
+        'Execute o SQL de migração de Notas de Saída no Supabase para habilitar edição de notas.'
+      );
+    }
+    throw new Error(translateSupabaseError(error));
+  }
+  return data;
+}
+
+export async function apagarNotaSaida(nota) {
+  if (!nota) throw new Error('Nota de saída inválida.');
+
+  if (currentMode === 'demo') {
+    const current = getDemoSessionUser();
+    if (!current || !isAppAdmin(current.cargo)) {
+      throw new Error('Apenas o Admin do app pode apagar/estornar notas de saída.');
+    }
+    const db = loadDemoDb();
+    const idx = (db.saidas || []).findIndex((n) => n.id === nota.id);
+    if (idx === -1) throw new Error('Nota de saída não encontrada.');
+
+    const target = db.saidas[idx];
+    for (const item of target.itens || []) {
+      const mat = db.materiais.find((m) => m.id === item.material_id);
+      if (mat) {
+        mat.quantidade_atual = Number(
+          (Number(mat.quantidade_atual) + Number(item.quantidade)).toFixed(2)
+        );
+      }
+    }
+    db.saidas.splice(idx, 1);
+    saveDemoDb(db);
+    return;
+  }
+
+  if (nota.legacy && Array.isArray(nota.legacyMovIds)) {
+    for (const movId of nota.legacyMovIds) {
+      await estornarMovimentacao(movId);
+    }
+    return;
+  }
+
+  const { error } = await supabaseClient.rpc('apagar_nota_saida', {
+    p_saida_id: nota.id,
+  });
+  if (error) throw new Error(translateSupabaseError(error));
 }
 
 export async function estornarMovimentacao(movimentacaoId) {
