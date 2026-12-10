@@ -24,6 +24,17 @@ export function formatNumber(value) {
   }).format(num);
 }
 
+export function formatCurrency(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 'R$ 0,00';
+  return new Intl.NumberFormat('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(num);
+}
+
 export function formatDateTime(iso) {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -198,4 +209,97 @@ export function closeModal(immediate = false) {
   overlay.classList.remove('modal-overlay--visible');
   overlay.classList.add('modal-overlay--closing');
   modalCloseTimer = setTimeout(finalize, 160);
+}
+
+/**
+ * Abre edição ao dar 2 cliques (desktop) ou 2 toques rápidos (celular) sobre o item.
+ * Ignora cliques em botões de ação, links e inputs para não conflitar com outros comandos.
+ */
+export function bindDoubleClickEdit(element, onDoubleClick, { allowSelectors = [] } = {}) {
+  if (!element || typeof onDoubleClick !== 'function') return;
+
+  const isIgnoredTarget = (target) => {
+    if (!target || typeof target.closest !== 'function') return false;
+    const interactive = target.closest(
+      'button, a, input, select, textarea, label, [data-no-dblclick]'
+    );
+    if (!interactive) return false;
+    if (
+      Array.isArray(allowSelectors) &&
+      allowSelectors.length > 0 &&
+      allowSelectors.some((sel) => interactive.matches(sel))
+    ) {
+      return false;
+    }
+    return true;
+  };
+
+  element.addEventListener('dblclick', (e) => {
+    if (isIgnoredTarget(e.target)) return;
+    e.preventDefault();
+    onDoubleClick(e);
+  });
+
+  // Suporte a double-tap em dispositivos touch (celular/tablet)
+  let lastTapTime = 0;
+  let lastTapX = 0;
+  let lastTapY = 0;
+  element.addEventListener(
+    'touchend',
+    (e) => {
+      if (e.changedTouches.length !== 1) return;
+      if (isIgnoredTarget(e.target)) return;
+      const touch = e.changedTouches[0];
+      const now = Date.now();
+      const dt = now - lastTapTime;
+      const dist = Math.hypot(touch.clientX - lastTapX, touch.clientY - lastTapY);
+      if (dt > 40 && dt < 320 && dist < 32) {
+        lastTapTime = 0;
+        e.preventDefault();
+        onDoubleClick(e);
+      } else {
+        lastTapTime = now;
+        lastTapX = touch.clientX;
+        lastTapY = touch.clientY;
+      }
+    },
+    { passive: false }
+  );
+}
+
+/**
+ * Modal de galeria para visualizar uma ou mais fotos anexadas em Entradas.
+ */
+export function openPhotosLightboxModal(urls, title = 'Fotos anexadas') {
+  const list = Array.isArray(urls) ? urls.filter(Boolean) : [];
+  if (list.length === 0) {
+    showToast('Nenhuma foto anexada neste registro.', 'info');
+    return;
+  }
+
+  openModal({
+    title,
+    subtitle: `${list.length} ${list.length === 1 ? 'foto anexada' : 'fotos anexadas'}`,
+    size: 'lg',
+    bodyHtml: `
+      <div class="photos-lightbox-grid">
+        ${list
+          .map(
+            (url, idx) => `
+          <a href="${escapeHtml(url)}" target="_blank" rel="noopener" class="photos-lightbox-card" title="Abrir foto #${idx + 1} em tamanho original">
+            <img src="${escapeHtml(url)}" alt="Foto ${idx + 1}" loading="lazy" />
+            <span class="photos-lightbox-card__label mono">Foto #${idx + 1}</span>
+          </a>
+        `
+          )
+          .join('')}
+      </div>
+      <div class="modal__footer">
+        <button type="button" class="btn btn--primary" id="photos-lb-close">Fechar</button>
+      </div>
+    `,
+    onMount(modal) {
+      modal.querySelector('#photos-lb-close').addEventListener('click', () => closeModal());
+    },
+  });
 }

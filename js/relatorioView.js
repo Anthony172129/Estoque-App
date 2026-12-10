@@ -104,7 +104,7 @@ export function renderRelatorioView(container, { state, onRefresh, onNavigate })
             ? `
           <div class="panel panel--padded">
             <div class="section-head">
-              <h2>Resumo de EPIs</h2>
+              <h2>Resumo de SMS (EPIs)</h2>
             </div>
             <div class="report-list">
               <div class="report-row">
@@ -126,7 +126,7 @@ export function renderRelatorioView(container, { state, onRefresh, onNavigate })
             </div>
             <div style="margin-top: 14px;">
               <button type="button" class="btn btn--secondary btn--sm" id="btn-rel-ir-epi">
-                Abrir Área de EPI
+                Abrir Área de SMS
               </button>
             </div>
           </div>
@@ -142,7 +142,7 @@ export function renderRelatorioView(container, { state, onRefresh, onNavigate })
                 <strong class="mono">${state.materiais.length}</strong>
               </div>
               <div class="report-row">
-                <span class="cell-secondary">Funcionários ativos</span>
+                <span class="cell-secondary">Colaboradores ativos</span>
                 <strong class="mono">${state.funcionarios.filter((f) => f.ativo).length}</strong>
               </div>
             </div>

@@ -1,6 +1,6 @@
 /**
- * Módulo EPI — Exclusivo para Admin, Almoxarife e Técnico de Segurança.
- * Top Tabs: Catálogo | Kits | Saídas (totalmente isolado do estoque de materiais).
+ * Módulo SMS (EPIs) — Exclusivo para Admin, Almoxarife e Técnico de Segurança.
+ * Top Tabs: Catálogo | Kits | Saídas | Gastos (totalmente isolado do estoque de materiais).
  */
 
 import { ICONS } from './icons.js';
@@ -14,17 +14,21 @@ import {
   atualizarNotaSaidaEpi,
   apagarNotaSaidaEpi,
   uploadNotaFoto,
+  uploadMultiplasFotos,
   atualizarAssinaturaNota,
 } from './dataService.js';
 import {
   escapeHtml,
   formatNumber,
+  formatCurrency,
   formatDateTime,
   toLocalDateTimeInput,
   renderStockStatusBadge,
   showToast,
   openModal,
   closeModal,
+  bindDoubleClickEdit,
+  openPhotosLightboxModal,
 } from './ui.js';
 
 function formatEpiNotaNumero(numero) {
@@ -46,31 +50,21 @@ function buildEpiNotaPreview(itens) {
 
 export function renderEpiView(container, ctx) {
   const { state, onRefresh } = ctx;
-  const activeTab = state.epiSubTab || 'catalogo'; // 'catalogo' | 'kits' | 'saidas'
+  const activeTab = state.epiSubTab || 'catalogo'; // 'catalogo' | 'kits' | 'saidas' | 'gastos'
   const epis = state.epis || [];
+  const entradas = state.epiEntradas || [];
   const kits = state.epiKits || [];
   const saidas = state.epiSaidas || [];
 
   let actionsHtml = '';
-  if (activeTab === 'catalogo') {
-    actionsHtml = `
-      <button type="button" class="btn btn--secondary" id="btn-novo-epi">
-        <span class="btn__icon">${ICONS.plus}</span>
-        <span>Novo EPI</span>
-      </button>
-      <button type="button" class="btn btn--success" id="btn-entrada-epi">
-        <span class="btn__icon">${ICONS.arrowDownLeft}</span>
-        <span>Registrar Entrada</span>
-      </button>
-    `;
-  } else if (activeTab === 'kits') {
+  if (activeTab === 'kits') {
     actionsHtml = `
       <button type="button" class="btn btn--primary" id="btn-novo-kit">
         <span class="btn__icon">${ICONS.plus}</span>
         <span>Novo Kit</span>
       </button>
     `;
-  } else {
+  } else if (activeTab === 'saidas') {
     actionsHtml = `
       <button type="button" class="btn btn--primary" id="btn-nova-saida-epi">
         <span class="btn__icon">${ICONS.plus}</span>
@@ -81,13 +75,24 @@ export function renderEpiView(container, ctx) {
         <span class="hide-sm">Atualizar</span>
       </button>
     `;
+  } else if (activeTab === 'gastos') {
+    actionsHtml = `
+      <button type="button" class="btn btn--success" id="btn-gastos-entrada-epi">
+        <span class="btn__icon">${ICONS.arrowDownLeft}</span>
+        <span>Registrar Entrada</span>
+      </button>
+      <button type="button" class="btn btn--secondary" id="btn-refresh-epi-gastos">
+        <span class="btn__icon">${ICONS.refresh}</span>
+        <span class="hide-sm">Atualizar</span>
+      </button>
+    `;
   }
 
   container.innerHTML = `
     <section class="page">
       <div class="page-header page-header--stacked">
-        <h1 class="page-title">EPI</h1>
-        <div class="page-actions">${actionsHtml}</div>
+        <h1 class="page-title">SMS</h1>
+        ${actionsHtml ? `<div class="page-actions">${actionsHtml}</div>` : ''}
       </div>
 
       ${
@@ -96,14 +101,23 @@ export function renderEpiView(container, ctx) {
         <div class="demo-banner" style="border-radius: var(--radius-md); border: 1px solid var(--border);">
           <div class="demo-banner__text">
             <span class="demo-banner__dot"></span>
-            <span>Execute o SQL <code>supabase/migration_epi_relatorio_assinatura.sql</code> no Supabase para ativar o módulo de EPIs.</span>
+            <span>Execute o SQL <code>supabase/migration_epi_relatorio_assinatura.sql</code> no Supabase para ativar o módulo de SMS.</span>
+          </div>
+        </div>
+      `
+          : !state.epiPrecosFotosReady
+          ? `
+        <div class="demo-banner" style="border-radius: var(--radius-md); border: 1px solid var(--border);">
+          <div class="demo-banner__text">
+            <span class="demo-banner__dot"></span>
+            <span>Execute o SQL <code>supabase/migration_sms_precos_fotos.sql</code> no Supabase para salvar preços, histórico de gastos e múltiplas fotos nas entradas.</span>
           </div>
         </div>
       `
           : ''
       }
 
-      <div class="top-tabs" role="tablist" aria-label="Áreas de EPI">
+      <div class="top-tabs" role="tablist" aria-label="Áreas de SMS">
         <button
           type="button"
           role="tab"
@@ -131,6 +145,15 @@ export function renderEpiView(container, ctx) {
         >
           Saídas <span class="count-pill">${saidas.length}</span>
         </button>
+        <button
+          type="button"
+          role="tab"
+          class="top-tab ${activeTab === 'gastos' ? 'top-tab--active' : ''}"
+          data-epi-tab="gastos"
+          aria-selected="${activeTab === 'gastos'}"
+        >
+          Gastos <span class="count-pill">${entradas.length}</span>
+        </button>
       </div>
 
       <div id="epi-tab-content">
@@ -139,6 +162,8 @@ export function renderEpiView(container, ctx) {
             ? renderCatalogoMarkup(state)
             : activeTab === 'kits'
             ? renderKitsMarkup(state)
+            : activeTab === 'gastos'
+            ? renderGastosMarkup(state)
             : renderEpiSaidasMarkup(state)
         }
       </div>
@@ -203,6 +228,14 @@ export function renderEpiView(container, ctx) {
         if (epi) handleDeleteEpi(epi, ctx);
       });
     });
+
+    // 2 cliques na linha do EPI abre o modo de edição
+    container.querySelectorAll('tr[data-epi-row]').forEach((row) => {
+      bindDoubleClickEdit(row, () => {
+        const epi = (state.epis || []).find((e) => e.id === row.dataset.epiRow);
+        if (epi) openEpiModal(epi, ctx);
+      });
+    });
   } else if (activeTab === 'kits') {
     document
       .getElementById('btn-novo-kit')
@@ -224,6 +257,36 @@ export function renderEpiView(container, ctx) {
       btn.addEventListener('click', () => {
         const kit = (state.epiKits || []).find((k) => k.id === btn.dataset.kitDelete);
         if (kit) handleDeleteEpiKit(kit, ctx);
+      });
+    });
+
+    // 2 cliques no card do Kit abre a edição
+    container.querySelectorAll('[data-kit-card]').forEach((card) => {
+      bindDoubleClickEdit(card, () => {
+        const kit = (state.epiKits || []).find((k) => k.id === card.dataset.kitCard);
+        if (kit) openEpiKitModal(kit, ctx);
+      });
+    });
+  } else if (activeTab === 'gastos') {
+    document
+      .getElementById('btn-gastos-entrada-epi')
+      .addEventListener('click', () => openEntradaEpiModal('', ctx));
+    document
+      .getElementById('btn-refresh-epi-gastos')
+      .addEventListener('click', () => onRefresh());
+
+    container.querySelectorAll('[data-view-epi-entrada-fotos]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ent = (state.epiEntradas || []).find(
+          (item) => item.id === btn.dataset.viewEpiEntradaFotos
+        );
+        if (ent) {
+          const nome = (ent.epi && ent.epi.nome) || 'Entrada de EPI';
+          openPhotosLightboxModal(
+            ent.fotos_urls || [],
+            `Fotos — ${nome} (${formatDateTime(ent.data_entrada)})`
+          );
+        }
       });
     });
   } else {
@@ -294,6 +357,21 @@ export function renderEpiView(container, ctx) {
         if (nota) openEpiFotoAssinaturaModal(nota, ctx);
       });
     });
+
+    // 2 cliques no cabeçalho da nota de saída de EPI abre edição
+    container.querySelectorAll('[data-epi-nota-card]').forEach((card) => {
+      const header = card.querySelector('.nota-card__header');
+      bindDoubleClickEdit(
+        header,
+        () => {
+          const nota = (state.epiSaidas || []).find(
+            (n) => n.id === card.dataset.epiNotaCard
+          );
+          if (nota) openSaidaEpiFormModal({ existingNota: nota }, ctx);
+        },
+        { allowSelectors: ['.nota-card__toggle'] }
+      );
+    });
   }
 }
 
@@ -320,6 +398,17 @@ function renderCatalogoMarkup(state) {
 
   return `
     <div class="panel">
+      <div class="panel-actions-bar">
+        <button type="button" class="btn btn--secondary" id="btn-novo-epi">
+          <span class="btn__icon">${ICONS.plus}</span>
+          <span>Novo EPI</span>
+        </button>
+        <button type="button" class="btn btn--success" id="btn-entrada-epi">
+          <span class="btn__icon">${ICONS.arrowDownLeft}</span>
+          <span>Registrar Entrada</span>
+        </button>
+      </div>
+
       <div class="toolbar">
         <div class="search-box">
           <span class="search-box__icon">${ICONS.search}</span>
@@ -356,6 +445,7 @@ function renderCatalogoMarkup(state) {
                 <th>CA / Código</th>
                 <th>EPI</th>
                 <th>Tamanho</th>
+                <th>Preço Unit.</th>
                 <th>Saldo</th>
                 <th>Situação</th>
                 <th class="col-actions">Ações</th>
@@ -365,7 +455,9 @@ function renderCatalogoMarkup(state) {
               ${filtered
                 .map(
                   (e) => `
-                <tr>
+                <tr class="dblclick-row" data-epi-row="${escapeHtml(
+                  e.id
+                )}" title="Dê 2 cliques para editar">
                   <td class="mono text-nowrap">
                     <div>${escapeHtml(e.ca || '—')}</div>
                     ${
@@ -385,6 +477,13 @@ function renderCatalogoMarkup(state) {
                     }
                   </td>
                   <td>${escapeHtml(e.tamanho || '—')}</td>
+                  <td class="mono text-nowrap">
+                    ${
+                      Number(e.valor_unitario) > 0
+                        ? escapeHtml(formatCurrency(e.valor_unitario))
+                        : '<span class="cell-secondary">—</span>'
+                    }
+                  </td>
                   <td class="mono text-nowrap">
                     <strong>${escapeHtml(formatNumber(e.quantidade_atual))}</strong>
                     <span class="unit-label">${escapeHtml(e.unidade || 'un')}</span>
@@ -448,7 +547,9 @@ function renderKitsMarkup(state) {
               (i) => i.epi && Number(i.epi.quantidade_atual) >= Number(i.quantidade)
             );
           return `
-            <article class="panel panel--padded kit-card">
+            <article class="panel panel--padded kit-card dblclick-card" data-kit-card="${escapeHtml(
+              kit.id
+            )}" title="Dê 2 cliques para editar o Kit">
               <div class="kit-card__head">
                 <div>
                   <h2 class="kit-card__title">${escapeHtml(kit.nome)}</h2>
@@ -520,12 +621,13 @@ function renderEpiSaidasMarkup(state) {
   const filtered = (state.epiSaidas || []).filter((nota) => {
     if (!query) return true;
     const funcName = (nota.funcionario && nota.funcionario.nome) || '';
+    const funcCargo = (nota.funcionario && nota.funcionario.cargo) || '';
     const kitName = nota.kit_nome || '';
     const obs = nota.observacao || '';
     const itensText = (nota.itens || [])
       .map((i) => `${(i.epi && i.epi.nome) || ''} ${(i.epi && i.epi.ca) || ''}`)
       .join(' ');
-    return `${formatEpiNotaNumero(nota.numero)} ${funcName} ${kitName} ${obs} ${itensText}`
+    return `${formatEpiNotaNumero(nota.numero)} ${funcName} ${funcCargo} ${kitName} ${obs} ${itensText}`
       .toLowerCase()
       .includes(query);
   });
@@ -539,7 +641,7 @@ function renderEpiSaidasMarkup(state) {
             type="search"
             id="filter-epi-saidas-search"
             class="input input--search"
-            placeholder="Buscar saída de EPI por funcionário, kit, EPI ou nº da nota..."
+            placeholder="Buscar saída de EPI por colaborador, cargo, kit, EPI ou nº da nota..."
             value="${escapeHtml(state.filters.epiSaidasSearch || '')}"
           />
         </div>
@@ -568,7 +670,7 @@ function renderEpiSaidasMarkup(state) {
                 <article class="nota-card ${
                   isExpanded ? 'nota-card--expanded' : ''
                 }" data-epi-nota-card="${escapeHtml(nota.id)}">
-                  <div class="nota-card__header">
+                  <div class="nota-card__header" title="Dê 2 cliques para editar">
                     <button
                       type="button"
                       class="nota-card__toggle"
@@ -582,8 +684,13 @@ function renderEpiSaidasMarkup(state) {
                       <div class="nota-card__summary">
                         <div class="nota-card__title-row">
                           <span class="cell-primary">${escapeHtml(
-                            func.nome || 'Funcionário'
+                            func.nome || 'Colaborador'
                           )}</span>
+                          ${
+                            func.cargo
+                              ? `<span class="cargo-inline">${escapeHtml(func.cargo)}</span>`
+                              : ''
+                          }
                           <span class="nota-count-pill mono">${escapeHtml(
                             itemCountLabel
                           )}</span>
@@ -702,6 +809,262 @@ function renderEpiSaidasMarkup(state) {
 }
 
 // ============================================================================
+// TAB 4: GASTOS COM EPIS (GRÁFICO ACUMULADO HISTÓRICO + HISTÓRICO DE COMPRAS)
+// ============================================================================
+
+function renderGastosMarkup(state) {
+  const epis = state.epis || [];
+  const entradas = state.epiEntradas || [];
+
+  // Soma o valor_total histórico de cada compra (respeita alterações de preço entre compras)
+  const byEpi = new Map();
+  epis.forEach((e) => {
+    byEpi.set(e.id, {
+      id: e.id,
+      nome: e.nome,
+      tamanho: e.tamanho || '',
+      unidade: e.unidade || 'un',
+      valorAtual: Number(e.valor_unitario) || 0,
+      totalGasto: 0,
+      totalQtd: 0,
+      comprasCount: 0,
+      precos: new Set(),
+    });
+  });
+
+  entradas.forEach((ent) => {
+    const qty = Number(ent.quantidade) || 0;
+    const unit = Number(ent.valor_unitario) || 0;
+    const total =
+      ent.valor_total !== undefined && ent.valor_total !== null
+        ? Number(ent.valor_total)
+        : Number((qty * unit).toFixed(2));
+
+    let bucket = byEpi.get(ent.epi_id);
+    if (!bucket) {
+      const e = ent.epi || {};
+      bucket = {
+        id: ent.epi_id,
+        nome: e.nome || 'EPI removido',
+        tamanho: e.tamanho || '',
+        unidade: e.unidade || 'un',
+        valorAtual: unit,
+        totalGasto: 0,
+        totalQtd: 0,
+        comprasCount: 0,
+        precos: new Set(),
+      };
+      byEpi.set(ent.epi_id, bucket);
+    }
+
+    bucket.totalGasto = Number((bucket.totalGasto + total).toFixed(2));
+    bucket.totalQtd = Number((bucket.totalQtd + qty).toFixed(2));
+    bucket.comprasCount += 1;
+    if (unit > 0) bucket.precos.add(unit.toFixed(2));
+  });
+
+  const rows = Array.from(byEpi.values()).sort(
+    (a, b) => b.totalGasto - a.totalGasto || a.nome.localeCompare(b.nome, 'pt-BR')
+  );
+
+  const totalInvestido = rows.reduce((acc, r) => acc + r.totalGasto, 0);
+  const maxGasto = rows.reduce((max, r) => Math.max(max, r.totalGasto), 0);
+  const maiorItem = rows.find((r) => r.totalGasto > 0) || null;
+  const comprasComValor = entradas.filter((e) => Number(e.valor_total) > 0).length;
+
+  return `
+    <div class="metrics-strip">
+      <div class="metric-card">
+        <span class="metric-card__label">Total Investido em EPIs</span>
+        <strong class="metric-card__value mono">${escapeHtml(
+          formatCurrency(totalInvestido)
+        )}</strong>
+      </div>
+      <div class="metric-card">
+        <span class="metric-card__label">Entradas Registradas</span>
+        <strong class="metric-card__value mono">${entradas.length}</strong>
+      </div>
+      <div class="metric-card">
+        <span class="metric-card__label">Compras com Valor</span>
+        <strong class="metric-card__value mono">${comprasComValor}</strong>
+      </div>
+      <div class="metric-card">
+        <span class="metric-card__label">Maior Investimento</span>
+        <strong class="metric-card__value metric-card__value--sm">
+          ${maiorItem ? escapeHtml(maiorItem.nome) : '—'}
+        </strong>
+        ${
+          maiorItem
+            ? `<span class="cell-secondary mono">${escapeHtml(
+                formatCurrency(maiorItem.totalGasto)
+              )}</span>`
+            : ''
+        }
+      </div>
+    </div>
+
+    <div class="panel panel--padded">
+      <div class="section-head">
+        <h2>Investimento Acumulado por EPI</h2>
+        <p>Cada compra preserva o valor unitário da data de entrada (soma real de todas as compras, mesmo quando o preço muda).</p>
+      </div>
+
+      ${
+        rows.length === 0
+          ? `
+        <div class="empty-state">
+          <div class="empty-state__icon">${ICONS.relatorio}</div>
+          <h3>Sem dados para o gráfico</h3>
+          <p>Cadastre EPIs e registre entradas com valor unitário para visualizar o gráfico de gastos.</p>
+        </div>
+      `
+          : `
+        <div class="chart-list" role="list" aria-label="Gráfico de gastos por EPI">
+          ${rows
+            .map((r) => {
+              const pct = maxGasto > 0 ? Math.max((r.totalGasto / maxGasto) * 100, r.totalGasto > 0 ? 4 : 0) : 0;
+              const share =
+                totalInvestido > 0 ? ((r.totalGasto / totalInvestido) * 100).toFixed(1) : '0.0';
+              return `
+                <div class="chart-row" role="listitem">
+                  <div class="chart-row__head">
+                    <div class="chart-row__name">
+                      <span class="cell-primary">${escapeHtml(r.nome)}${
+                r.tamanho ? ` (${escapeHtml(r.tamanho)})` : ''
+              }</span>
+                      ${
+                        r.precos.size > 1
+                          ? `<span class="tag">${r.precos.size} preços</span>`
+                          : ''
+                      }
+                    </div>
+                    <strong class="chart-row__value mono">${escapeHtml(
+                      formatCurrency(r.totalGasto)
+                    )}</strong>
+                  </div>
+                  <div class="chart-bar-track" aria-hidden="true">
+                    <div class="chart-bar-fill" style="width: ${pct.toFixed(1)}%"></div>
+                  </div>
+                  <div class="chart-row__meta">
+                    <span>${escapeHtml(formatNumber(r.totalQtd))} ${escapeHtml(
+                r.unidade
+              )} comprados em ${r.comprasCount} ${
+                r.comprasCount === 1 ? 'entrada' : 'entradas'
+              }</span>
+                    <span class="mono">
+                      ${
+                        r.valorAtual > 0
+                          ? `Último preço: ${escapeHtml(formatCurrency(r.valorAtual))}`
+                          : 'Sem preço informado'
+                      }${totalInvestido > 0 ? ` • ${share}%` : ''}
+                    </span>
+                  </div>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      `
+      }
+    </div>
+
+    <div class="panel">
+      <div class="toolbar">
+        <strong style="font-size: 14px;">Histórico de Entradas / Compras de EPI (${entradas.length})</strong>
+      </div>
+      ${
+        entradas.length === 0
+          ? `
+        <div class="empty-state">
+          <div class="empty-state__icon">${ICONS.arrowDownLeft}</div>
+          <h3>Nenhuma entrada de EPI registrada</h3>
+          <p>Clique em "Registrar Entrada" para lançar uma compra com preço e fotos.</p>
+        </div>
+      `
+          : `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Data / Hora</th>
+                <th>EPI</th>
+                <th>Qtd.</th>
+                <th>Valor Unit.</th>
+                <th>Total Compra</th>
+                <th>Fornecedor / Obs.</th>
+                <th>Fotos</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${entradas
+                .map((ent) => {
+                  const epi = ent.epi || {};
+                  const fotos = Array.isArray(ent.fotos_urls) ? ent.fotos_urls : [];
+                  return `
+                    <tr>
+                      <td class="mono text-nowrap">${escapeHtml(
+                        formatDateTime(ent.data_entrada)
+                      )}</td>
+                      <td>
+                        <div class="cell-primary">${escapeHtml(
+                          epi.nome || 'EPI removido'
+                        )}${epi.tamanho ? ` (${escapeHtml(epi.tamanho)})` : ''}</div>
+                        ${
+                          epi.ca
+                            ? `<div class="cell-secondary mono">${escapeHtml(epi.ca)}</div>`
+                            : ''
+                        }
+                      </td>
+                      <td class="mono text-nowrap">
+                        <span class="qty-chip qty-chip--in">+${escapeHtml(
+                          formatNumber(ent.quantidade)
+                        )} ${escapeHtml(epi.unidade || 'un')}</span>
+                      </td>
+                      <td class="mono text-nowrap">${escapeHtml(
+                        formatCurrency(ent.valor_unitario)
+                      )}</td>
+                      <td class="mono text-nowrap"><strong>${escapeHtml(
+                        formatCurrency(ent.valor_total)
+                      )}</strong></td>
+                      <td>
+                        <div>${escapeHtml(ent.fornecedor || '—')}</div>
+                        ${
+                          ent.observacao
+                            ? `<div class="cell-secondary">${escapeHtml(ent.observacao)}</div>`
+                            : ''
+                        }
+                      </td>
+                      <td class="text-nowrap">
+                        ${
+                          fotos.length > 0
+                            ? `
+                          <button
+                            type="button"
+                            class="btn btn--xs btn--soft-neutral"
+                            data-view-epi-entrada-fotos="${escapeHtml(ent.id)}"
+                            title="Ver fotos anexadas"
+                          >
+                            <span class="btn__icon">${ICONS.images}</span>
+                            <span>${fotos.length}</span>
+                          </button>
+                        `
+                            : '<span class="cell-secondary">—</span>'
+                        }
+                      </td>
+                    </tr>
+                  `;
+                })
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      `
+      }
+    </div>
+  `;
+}
+
+// ============================================================================
 // MODAIS DO MÓDULO EPI
 // ============================================================================
 
@@ -758,11 +1121,22 @@ function openEpiModal(existing, ctx) {
             </select>
           </div>
           <div class="field">
+            <label for="epi-valor" class="field__label">Valor Unitário (R$)</label>
+            <input type="number" id="epi-valor" class="input mono" step="0.01" min="0" placeholder="0,00" value="${
+              existing && Number(existing.valor_unitario) > 0
+                ? Number(existing.valor_unitario).toFixed(2)
+                : ''
+            }" />
+          </div>
+          <div class="field">
             <label for="epi-minimo" class="field__label">Estoque Mínimo</label>
             <input type="number" id="epi-minimo" class="input mono" step="any" min="0" value="${
               existing ? Number(existing.estoque_minimo) : 0
             }" />
           </div>
+        </div>
+
+        <div class="form-row">
           ${
             !isEdit
               ? `
@@ -780,14 +1154,22 @@ function openEpiModal(existing, ctx) {
             </div>
           `
           }
+          <div class="field">
+            <label for="epi-local" class="field__label">Localização</label>
+            <input type="text" id="epi-local" class="input" placeholder="Ex: Armário EPI 1" value="${escapeHtml(
+              existing ? existing.localizacao || '' : ''
+            )}" />
+          </div>
         </div>
 
-        <div class="field">
-          <label for="epi-local" class="field__label">Localização</label>
-          <input type="text" id="epi-local" class="input" placeholder="Ex: Armário EPI 1" value="${escapeHtml(
-            existing ? existing.localizacao || '' : ''
-          )}" />
-        </div>
+        ${
+          !isEdit
+            ? `<div id="epi-inicial-total" class="calc-total-bar" style="display: none;">
+                <span>Investimento inicial estimado</span>
+                <strong class="mono" id="epi-inicial-total-val">R$ 0,00</strong>
+              </div>`
+            : ''
+        }
 
         <div class="field">
           <label for="epi-obs" class="field__label">Observação</label>
@@ -807,6 +1189,26 @@ function openEpiModal(existing, ctx) {
     `,
     onMount(modal) {
       modal.querySelector('#epi-cancel').addEventListener('click', () => closeModal());
+
+      if (!isEdit) {
+        const valorEl = modal.querySelector('#epi-valor');
+        const inicialEl = modal.querySelector('#epi-inicial');
+        const totalBar = modal.querySelector('#epi-inicial-total');
+        const totalVal = modal.querySelector('#epi-inicial-total-val');
+        const syncTotal = () => {
+          const qty = Number(inicialEl.value) || 0;
+          const unit = Number(valorEl.value) || 0;
+          if (qty > 0 && unit > 0) {
+            totalBar.style.display = 'flex';
+            totalVal.textContent = formatCurrency(qty * unit);
+          } else {
+            totalBar.style.display = 'none';
+          }
+        };
+        valorEl.addEventListener('input', syncTotal);
+        inicialEl.addEventListener('input', syncTotal);
+      }
+
       modal.querySelector('#epi-form').addEventListener('submit', async (e) => {
         e.preventDefault();
         const fb = modal.querySelector('#epi-feedback');
@@ -824,6 +1226,7 @@ function openEpiModal(existing, ctx) {
               nome: modal.querySelector('#epi-nome').value,
               tamanho: modal.querySelector('#epi-tamanho').value,
               unidade: modal.querySelector('#epi-unidade').value,
+              valor_unitario: modal.querySelector('#epi-valor').value,
               estoque_minimo: modal.querySelector('#epi-minimo').value,
               estoque_inicial: inicialEl ? inicialEl.value : 0,
               localizacao: modal.querySelector('#epi-local').value,
@@ -852,6 +1255,12 @@ function openEntradaEpiModal(preselectedEpiId, ctx) {
     return;
   }
 
+  const preselectedObj = epis.find((e) => e.id === preselectedEpiId) || null;
+  const initialUnitPrice =
+    preselectedObj && Number(preselectedObj.valor_unitario) > 0
+      ? Number(preselectedObj.valor_unitario).toFixed(2)
+      : '';
+
   openModal({
     title: 'Registrar Entrada de EPI',
     bodyHtml: `
@@ -875,16 +1284,28 @@ function openEntradaEpiModal(preselectedEpiId, ctx) {
               .join('')}
           </select>
         </div>
-        <div class="form-row">
+        <div class="form-row form-row--3">
           <div class="field">
             <label for="epi-ent-qty" class="field__label">Quantidade *</label>
-            <input type="number" id="epi-ent-qty" class="input mono" step="any" min="0.01" placeholder="Ex: 10" required />
+            <input type="number" id="epi-ent-qty" class="input mono" step="any" min="0.01" placeholder="Ex: 100" required />
+          </div>
+          <div class="field">
+            <label for="epi-ent-valor" class="field__label">Valor Unitário (R$)</label>
+            <input type="number" id="epi-ent-valor" class="input mono" step="0.01" min="0" placeholder="Ex: 5.00" value="${escapeHtml(
+              initialUnitPrice
+            )}" />
           </div>
           <div class="field">
             <label for="epi-ent-data" class="field__label">Data / Hora</label>
             <input type="datetime-local" id="epi-ent-data" class="input" value="${toLocalDateTimeInput()}" required />
           </div>
         </div>
+
+        <div class="calc-total-bar">
+          <span>Valor total desta compra</span>
+          <strong class="mono" id="epi-ent-total-val">R$ 0,00</strong>
+        </div>
+
         <div class="field">
           <label for="epi-ent-forn" class="field__label">Fornecedor / NF</label>
           <input type="text" id="epi-ent-forn" class="input" placeholder="Ex: SegurMax — NF 2210" />
@@ -893,6 +1314,20 @@ function openEntradaEpiModal(preselectedEpiId, ctx) {
           <label for="epi-ent-obs" class="field__label">Observação</label>
           <textarea id="epi-ent-obs" class="input textarea" rows="2"></textarea>
         </div>
+
+        <div class="field">
+          <label for="epi-ent-fotos" class="field__label">Fotos da Entrada / Nota Fiscal (uma ou mais da galeria)</label>
+          <input
+            type="file"
+            id="epi-ent-fotos"
+            class="input input--file"
+            accept="image/*"
+            multiple
+          />
+          <span class="field__hint">Toque para selecionar uma ou várias imagens da galeria do celular.</span>
+          <div class="photo-thumbs" id="epi-ent-thumbs"></div>
+        </div>
+
         <div id="epi-ent-fb" class="form-feedback"></div>
         <div class="modal__footer">
           <button type="button" class="btn btn--secondary" id="epi-ent-cancel">Cancelar</button>
@@ -902,6 +1337,74 @@ function openEntradaEpiModal(preselectedEpiId, ctx) {
     `,
     onMount(modal) {
       modal.querySelector('#epi-ent-cancel').addEventListener('click', () => closeModal());
+      const itemSel = modal.querySelector('#epi-ent-item');
+      const qtyInput = modal.querySelector('#epi-ent-qty');
+      const valorInput = modal.querySelector('#epi-ent-valor');
+      const totalValEl = modal.querySelector('#epi-ent-total-val');
+      const fotosInput = modal.querySelector('#epi-ent-fotos');
+      const thumbsEl = modal.querySelector('#epi-ent-thumbs');
+
+      const selectedFiles = [];
+
+      const updateTotal = () => {
+        const qty = Number(qtyInput.value) || 0;
+        const unit = Number(valorInput.value) || 0;
+        totalValEl.textContent = formatCurrency(qty * unit);
+      };
+
+      itemSel.addEventListener('change', () => {
+        const chosen = epis.find((e) => e.id === itemSel.value);
+        if (chosen && Number(chosen.valor_unitario) > 0) {
+          valorInput.value = Number(chosen.valor_unitario).toFixed(2);
+        } else if (chosen) {
+          valorInput.value = '';
+        }
+        updateTotal();
+      });
+      qtyInput.addEventListener('input', updateTotal);
+      valorInput.addEventListener('input', updateTotal);
+      updateTotal();
+
+      const renderThumbs = () => {
+        if (selectedFiles.length === 0) {
+          thumbsEl.innerHTML = '';
+          return;
+        }
+        thumbsEl.innerHTML = selectedFiles
+          .map(
+            (item, idx) => `
+          <div class="photo-thumb">
+            <img src="${item.previewUrl}" alt="Foto ${idx + 1}" />
+            <button type="button" class="photo-thumb__remove" data-remove-thumb="${idx}" aria-label="Remover foto">
+              ${ICONS.close}
+            </button>
+          </div>
+        `
+          )
+          .join('');
+        thumbsEl.querySelectorAll('[data-remove-thumb]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const idx = Number(btn.dataset.removeThumb);
+            if (selectedFiles[idx]) {
+              URL.revokeObjectURL(selectedFiles[idx].previewUrl);
+              selectedFiles.splice(idx, 1);
+              renderThumbs();
+            }
+          });
+        });
+      };
+
+      fotosInput.addEventListener('change', () => {
+        const files = Array.from(fotosInput.files || []);
+        files.forEach((file) => {
+          if (file.type && file.type.startsWith('image/')) {
+            selectedFiles.push({ file, previewUrl: URL.createObjectURL(file) });
+          }
+        });
+        fotosInput.value = '';
+        renderThumbs();
+      });
+
       modal.querySelector('#epi-ent-form').addEventListener('submit', async (e) => {
         e.preventDefault();
         const fb = modal.querySelector('#epi-ent-fb');
@@ -909,15 +1412,33 @@ function openEntradaEpiModal(preselectedEpiId, ctx) {
         fb.className = 'form-feedback';
         fb.textContent = '';
         btn.disabled = true;
-        btn.textContent = 'Salvando...';
+        btn.textContent =
+          selectedFiles.length > 0
+            ? `Enviando ${selectedFiles.length} ${
+                selectedFiles.length === 1 ? 'foto' : 'fotos'
+              }...`
+            : 'Salvando...';
         try {
+          const epiId = itemSel.value;
+          const fotosUrls =
+            selectedFiles.length > 0
+              ? await uploadMultiplasFotos(
+                  epiId,
+                  selectedFiles.map((s) => s.file),
+                  'epi-entrada'
+                )
+              : [];
+
           await registrarEntradaEpi({
-            epi_id: modal.querySelector('#epi-ent-item').value,
-            quantidade: Number(modal.querySelector('#epi-ent-qty').value),
+            epi_id: epiId,
+            quantidade: Number(qtyInput.value),
+            valor_unitario: Number(valorInput.value) || 0,
             fornecedor: modal.querySelector('#epi-ent-forn').value,
             observacao: modal.querySelector('#epi-ent-obs').value,
             data_entrada: modal.querySelector('#epi-ent-data').value,
+            fotos_urls: fotosUrls,
           });
+          selectedFiles.forEach((s) => URL.revokeObjectURL(s.previewUrl));
           closeModal();
           showToast('Entrada de EPI registrada!', 'success');
           await ctx.onRefresh(true);
@@ -1159,7 +1680,7 @@ function openSaidaEpiFormModal(
     (f) => f.ativo || (isEdit && f.id === existingNota.funcionario_id)
   );
   if (funcionarios.length === 0) {
-    showToast('Cadastre pelo menos um funcionário ativo primeiro.', 'warning');
+    showToast('Cadastre pelo menos um colaborador ativo primeiro.', 'warning');
     return;
   }
 
@@ -1220,7 +1741,7 @@ function openSaidaEpiFormModal(
       <form id="epi-saida-form" class="form-stack">
         <div class="form-row">
           <div class="field">
-            <label for="es-func" class="field__label">Funcionário *</label>
+            <label for="es-func" class="field__label">Colaborador *</label>
             <select id="es-func" class="input" required>
               <option value="">Selecione quem recebeu...</option>
               ${funcionarios
@@ -1471,7 +1992,7 @@ function openNotaEpiModal(nota, ctx) {
 
         <div class="receipt__meta-grid">
           <div class="receipt__meta-box">
-            <span class="receipt__meta-label">Funcionário</span>
+            <span class="receipt__meta-label">Colaborador</span>
             <strong>${escapeHtml(func.nome || '—')}</strong>
             <span class="cell-secondary">${escapeHtml(
               [func.matricula, func.cargo, func.setor].filter(Boolean).join(' • ') || '—'
@@ -1598,7 +2119,7 @@ function openEpiFotoAssinaturaModal(nota, ctx) {
             : ''
         }
         <div class="field">
-          <label for="epi-foto-input" class="field__label">Escolher foto ou tirar pela câmera</label>
+          <label for="epi-foto-input" class="field__label">Escolher foto da galeria</label>
           <input type="file" id="epi-foto-input" class="input input--file" accept="image/*" required />
         </div>
         <div id="epi-foto-fb" class="form-feedback"></div>

@@ -876,6 +876,7 @@ export async function listMovimentacoes(tipo = null) {
         const autor = db.profiles.find((p) => p.id === mov.registrado_por) || null;
         return {
           ...mov,
+          fotos_urls: Array.isArray(mov.fotos_urls) ? mov.fotos_urls : [],
           material: material
             ? {
                 id: material.id,
@@ -900,35 +901,45 @@ export async function listMovimentacoes(tipo = null) {
       .sort((a, b) => new Date(b.data_movimentacao) - new Date(a.data_movimentacao));
   }
 
-  let query = supabaseClient
-    .from('movimentacoes')
-    .select(
+  const buildQuery = (withFotos) => {
+    let q = supabaseClient
+      .from('movimentacoes')
+      .select(
+        `
+        id,
+        tipo,
+        material_id,
+        quantidade,
+        funcionario_id,
+        fornecedor,
+        observacao,
+        ${withFotos ? 'fotos_urls,' : ''}
+        registrado_por,
+        data_movimentacao,
+        created_at,
+        material:materiais ( id, codigo, nome, unidade ),
+        funcionario:funcionarios ( id, nome, cargo, setor ),
+        registrado_por_profile:profiles!movimentacoes_registrado_por_fkey ( id, nome, cargo )
       `
-      id,
-      tipo,
-      material_id,
-      quantidade,
-      funcionario_id,
-      fornecedor,
-      observacao,
-      registrado_por,
-      data_movimentacao,
-      created_at,
-      material:materiais ( id, codigo, nome, unidade ),
-      funcionario:funcionarios ( id, nome, cargo, setor ),
-      registrado_por_profile:profiles!movimentacoes_registrado_por_fkey ( id, nome, cargo )
-    `
-    )
-    .order('data_movimentacao', { ascending: false })
-    .limit(300);
+      )
+      .order('data_movimentacao', { ascending: false })
+      .limit(300);
+    if (tipo) q = q.eq('tipo', tipo);
+    return q;
+  };
 
-  if (tipo) {
-    query = query.eq('tipo', tipo);
+  let { data, error } = await buildQuery(true);
+  if (error && String(error.message || '').toLowerCase().includes('fotos_urls')) {
+    const retry = await buildQuery(false);
+    data = retry.data;
+    error = retry.error;
   }
 
-  const { data, error } = await query;
   if (error) throw new Error(translateSupabaseError(error));
-  return data || [];
+  return (data || []).map((row) => ({
+    ...row,
+    fotos_urls: Array.isArray(row.fotos_urls) ? row.fotos_urls : [],
+  }));
 }
 
 export async function registrarMovimentacao({
@@ -939,6 +950,7 @@ export async function registrarMovimentacao({
   fornecedor = null,
   observacao = null,
   data_movimentacao = null,
+  fotos_urls = [],
 }) {
   const qty = Number(quantidade);
   if (!material_id) throw new Error('Selecione um material.');
@@ -946,12 +958,13 @@ export async function registrarMovimentacao({
     throw new Error('Informe uma quantidade válida maior que zero.');
   }
   if (tipo === 'saida' && !funcionario_id) {
-    throw new Error('Selecione o funcionário responsável pela saída.');
+    throw new Error('Selecione o colaborador responsável pela saída.');
   }
 
   const isoDate = data_movimentacao
     ? new Date(data_movimentacao).toISOString()
     : new Date().toISOString();
+  const cleanFotos = Array.isArray(fotos_urls) ? fotos_urls.filter(Boolean) : [];
 
   if (currentMode === 'demo') {
     const db = loadDemoDb();
@@ -982,6 +995,7 @@ export async function registrarMovimentacao({
       funcionario_id: tipo === 'saida' ? funcionario_id : null,
       fornecedor: tipo === 'entrada' && fornecedor ? fornecedor.trim() : null,
       observacao: observacao ? observacao.trim() : null,
+      fotos_urls: tipo === 'entrada' ? cleanFotos : [],
       registrado_por: user ? user.id : null,
       data_movimentacao: isoDate,
       created_at: new Date().toISOString(),
@@ -991,7 +1005,7 @@ export async function registrarMovimentacao({
     return mov;
   }
 
-  const { data, error } = await supabaseClient.rpc('registrar_movimentacao', {
+  const baseParams = {
     p_tipo: tipo,
     p_material_id: material_id,
     p_quantidade: qty,
@@ -999,7 +1013,24 @@ export async function registrarMovimentacao({
     p_fornecedor: tipo === 'entrada' ? fornecedor || null : null,
     p_observacao: observacao || null,
     p_data_movimentacao: isoDate,
+  };
+
+  let { data, error } = await supabaseClient.rpc('registrar_movimentacao', {
+    ...baseParams,
+    p_fotos_urls: cleanFotos,
   });
+
+  if (
+    error &&
+    (error.code === 'PGRST202' ||
+      error.code === '42883' ||
+      String(error.message || '').toLowerCase().includes('p_fotos_urls') ||
+      String(error.message || '').toLowerCase().includes('could not find the function'))
+  ) {
+    const retry = await supabaseClient.rpc('registrar_movimentacao', baseParams);
+    data = retry.data;
+    error = retry.error;
+  }
 
   if (error) throw new Error(translateSupabaseError(error));
   return data;
@@ -1560,7 +1591,8 @@ export async function uploadNotaFoto(notaId, file, prefix = 'nota') {
     return dataUrl;
   }
 
-  const filePath = `${prefix}/${notaId}_${Date.now()}.jpg`;
+  const rand = Math.random().toString(36).slice(2, 7);
+  const filePath = `${prefix}/${notaId}_${Date.now()}_${rand}.jpg`;
   const { error: uploadErr } = await supabaseClient.storage
     .from('notas-fotos')
     .upload(filePath, blob, {
@@ -1575,6 +1607,18 @@ export async function uploadNotaFoto(notaId, file, prefix = 'nota') {
 
   const { data } = supabaseClient.storage.from('notas-fotos').getPublicUrl(filePath);
   return (data && data.publicUrl) || dataUrl;
+}
+
+export async function uploadMultiplasFotos(refId, files, prefix = 'entrada') {
+  const list = Array.from(files || []).filter(Boolean);
+  if (list.length === 0) return [];
+  const safeRef = refId || generateId();
+  const urls = [];
+  for (let i = 0; i < list.length; i += 1) {
+    const url = await uploadNotaFoto(`${safeRef}_${i + 1}`, list[i], prefix);
+    if (url) urls.push(url);
+  }
+  return urls;
 }
 
 export async function atualizarAssinaturaNota(
@@ -1626,6 +1670,7 @@ export async function atualizarAssinaturaNota(
 function ensureDemoEpiStructures(db) {
   if (!Array.isArray(db.epis)) {
     const now = Date.now();
+    const hour = 3600 * 1000;
     const e1 = 'demo-epi-1';
     const e2 = 'demo-epi-2';
     const e3 = 'demo-epi-3';
@@ -1637,12 +1682,13 @@ function ensureDemoEpiStructures(db) {
         nome: 'Capacete de Segurança Aba Frontal',
         tamanho: 'Único',
         unidade: 'un',
+        valor_unitario: 38.5,
         quantidade_atual: 18,
         estoque_minimo: 5,
         localizacao: 'Armário EPI 1',
         observacao: 'Com jugular',
         ativo: true,
-        created_at: new Date(now - 20 * 3600 * 1000).toISOString(),
+        created_at: new Date(now - 20 * hour).toISOString(),
       },
       {
         id: e2,
@@ -1651,12 +1697,13 @@ function ensureDemoEpiStructures(db) {
         nome: 'Botina de Segurança com Biqueira',
         tamanho: '41',
         unidade: 'par',
+        valor_unitario: 129.9,
         quantidade_atual: 12,
         estoque_minimo: 4,
         localizacao: 'Armário EPI 2',
         observacao: 'Couro nobuck',
         ativo: true,
-        created_at: new Date(now - 19 * 3600 * 1000).toISOString(),
+        created_at: new Date(now - 19 * hour).toISOString(),
       },
       {
         id: e3,
@@ -1665,22 +1712,72 @@ function ensureDemoEpiStructures(db) {
         nome: 'Luva Nitrílica Tátil',
         tamanho: 'G',
         unidade: 'par',
-        quantidade_atual: 30,
-        estoque_minimo: 10,
+        valor_unitario: 6.0,
+        quantidade_atual: 200,
+        estoque_minimo: 20,
         localizacao: 'Gaveta EPI 1',
         observacao: 'Uso geral em obra',
         ativo: true,
-        created_at: new Date(now - 18 * 3600 * 1000).toISOString(),
+        created_at: new Date(now - 18 * hour).toISOString(),
       },
     ];
-    db.epi_entradas = [];
+    db.epi_entradas = [
+      {
+        id: 'demo-ee-1',
+        epi_id: e3,
+        quantidade: 100,
+        valor_unitario: 5.0,
+        valor_total: 500.0,
+        fornecedor: 'SegurMax — NF 101',
+        observacao: '1ª compra (R$ 5,00/par)',
+        fotos_urls: [],
+        registrado_por: 'demo-user-admin',
+        data_entrada: new Date(now - 72 * hour).toISOString(),
+      },
+      {
+        id: 'demo-ee-2',
+        epi_id: e3,
+        quantidade: 100,
+        valor_unitario: 6.0,
+        valor_total: 600.0,
+        fornecedor: 'SegurMax — NF 214',
+        observacao: '2ª compra com reajuste (R$ 6,00/par)',
+        fotos_urls: [],
+        registrado_por: 'demo-user-admin',
+        data_entrada: new Date(now - 24 * hour).toISOString(),
+      },
+      {
+        id: 'demo-ee-3',
+        epi_id: e2,
+        quantidade: 12,
+        valor_unitario: 129.9,
+        valor_total: 1558.8,
+        fornecedor: 'Calçados Obra Segura — NF 880',
+        observacao: 'Lote inicial de botinas',
+        fotos_urls: [],
+        registrado_por: 'demo-user-almox',
+        data_entrada: new Date(now - 48 * hour).toISOString(),
+      },
+      {
+        id: 'demo-ee-4',
+        epi_id: e1,
+        quantidade: 18,
+        valor_unitario: 38.5,
+        valor_total: 693.0,
+        fornecedor: 'Proteção Total — NF 502',
+        observacao: 'Capacetes com jugular',
+        fotos_urls: [],
+        registrado_por: 'demo-user-admin',
+        data_entrada: new Date(now - 30 * hour).toISOString(),
+      },
+    ];
     db.epi_kits = [
       {
         id: 'demo-kit-1',
         nome: 'Kit Admissão Padrão',
         descricao: 'Kit básico para novos colaboradores em obra',
         ativo: true,
-        created_at: new Date(now - 15 * 3600 * 1000).toISOString(),
+        created_at: new Date(now - 15 * hour).toISOString(),
         itens: [
           { id: 'demo-ki-1', epi_id: e1, quantidade: 1, ordem: 0 },
           { id: 'demo-ki-2', epi_id: e2, quantidade: 1, ordem: 1 },
@@ -1714,7 +1811,44 @@ function isMissingEpiSchemaError(error) {
 export async function listEpiBundle() {
   if (currentMode === 'demo') {
     const db = ensureDemoEpiStructures(loadDemoDb());
-    const epis = [...db.epis].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+    const epis = [...db.epis]
+      .map((e) => ({ ...e, valor_unitario: Number(e.valor_unitario) || 0 }))
+      .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+
+    const entradas = (db.epi_entradas || [])
+      .map((ent) => {
+        const epi = db.epis.find((e) => e.id === ent.epi_id) || null;
+        const autor = db.profiles.find((p) => p.id === ent.registrado_por) || null;
+        const qty = Number(ent.quantidade) || 0;
+        const unit = Number(ent.valor_unitario) || 0;
+        const total =
+          ent.valor_total !== undefined && ent.valor_total !== null
+            ? Number(ent.valor_total)
+            : Number((qty * unit).toFixed(2));
+        return {
+          ...ent,
+          quantidade: qty,
+          valor_unitario: unit,
+          valor_total: total,
+          fotos_urls: Array.isArray(ent.fotos_urls) ? ent.fotos_urls : [],
+          epi: epi
+            ? {
+                id: epi.id,
+                codigo: epi.codigo,
+                ca: epi.ca,
+                nome: epi.nome,
+                tamanho: epi.tamanho,
+                unidade: epi.unidade,
+                valor_unitario: Number(epi.valor_unitario) || 0,
+              }
+            : null,
+          registrado_por_profile: autor
+            ? { id: autor.id, nome: autor.nome, cargo: autor.cargo }
+            : null,
+        };
+      })
+      .sort((a, b) => new Date(b.data_entrada) - new Date(a.data_entrada));
+
     const kits = (db.epi_kits || [])
       .map((k) => ({
         ...k,
@@ -1785,11 +1919,33 @@ export async function listEpiBundle() {
       })
       .sort((a, b) => new Date(b.data_saida) - new Date(a.data_saida));
 
-    return { epis, kits, saidas, schemaReady: true };
+    return { epis, entradas, kits, saidas, schemaReady: true, precosFotosReady: true };
   }
 
-  const [episRes, kitsRes, saidasRes] = await Promise.all([
+  const fetchEntradas = async (withExtras) =>
+    supabaseClient
+      .from('epi_entradas')
+      .select(
+        `
+        id,
+        epi_id,
+        quantidade,
+        ${withExtras ? 'valor_unitario, valor_total, fotos_urls,' : ''}
+        fornecedor,
+        observacao,
+        registrado_por,
+        data_entrada,
+        created_at,
+        epi:epis ( id, codigo, ca, nome, tamanho, unidade ),
+        registrado_por_profile:profiles!epi_entradas_registrado_por_fkey ( id, nome, cargo )
+      `
+      )
+      .order('data_entrada', { ascending: false })
+      .limit(400);
+
+  const [episRes, entradasInitialRes, kitsRes, saidasRes] = await Promise.all([
     supabaseClient.from('epis').select('*').order('nome', { ascending: true }),
+    fetchEntradas(true),
     supabaseClient
       .from('epi_kits')
       .select(
@@ -1840,13 +1996,53 @@ export async function listEpiBundle() {
       .limit(200),
   ]);
 
-  if (episRes.error || kitsRes.error || saidasRes.error) {
-    const firstErr = episRes.error || kitsRes.error || saidasRes.error;
+  let entradasRes = entradasInitialRes;
+  let precosFotosReady = true;
+  if (
+    entradasRes.error &&
+    (String(entradasRes.error.message || '').toLowerCase().includes('valor_unitario') ||
+      String(entradasRes.error.message || '').toLowerCase().includes('valor_total') ||
+      String(entradasRes.error.message || '').toLowerCase().includes('fotos_urls'))
+  ) {
+    precosFotosReady = false;
+    entradasRes = await fetchEntradas(false);
+  }
+
+  if (episRes.error || kitsRes.error || saidasRes.error || entradasRes.error) {
+    const firstErr = episRes.error || kitsRes.error || saidasRes.error || entradasRes.error;
     if (isMissingEpiSchemaError(firstErr)) {
-      return { epis: [], kits: [], saidas: [], schemaReady: false };
+      return {
+        epis: [],
+        entradas: [],
+        kits: [],
+        saidas: [],
+        schemaReady: false,
+        precosFotosReady: false,
+      };
     }
     throw new Error(translateSupabaseError(firstErr));
   }
+
+  const epis = (episRes.data || []).map((e) => ({
+    ...e,
+    valor_unitario: Number(e.valor_unitario) || 0,
+  }));
+
+  const entradas = (entradasRes.data || []).map((ent) => {
+    const qty = Number(ent.quantidade) || 0;
+    const unit = Number(ent.valor_unitario) || 0;
+    const total =
+      ent.valor_total !== undefined && ent.valor_total !== null
+        ? Number(ent.valor_total)
+        : Number((qty * unit).toFixed(2));
+    return {
+      ...ent,
+      quantidade: qty,
+      valor_unitario: unit,
+      valor_total: total,
+      fotos_urls: Array.isArray(ent.fotos_urls) ? ent.fotos_urls : [],
+    };
+  });
 
   const kits = (kitsRes.data || []).map((k) => ({
     ...k,
@@ -1866,20 +2062,27 @@ export async function listEpiBundle() {
   }));
 
   return {
-    epis: episRes.data || [],
+    epis,
+    entradas,
     kits,
     saidas,
     schemaReady: true,
+    precosFotosReady,
   };
 }
 
 export async function saveEpi(payload, id = null) {
+  const valorUnitario = Math.max(
+    0,
+    Number(Number(payload.valor_unitario || 0).toFixed(2)) || 0
+  );
   const cleanPayload = {
     codigo: payload.codigo ? payload.codigo.trim().toUpperCase() : null,
     ca: payload.ca ? payload.ca.trim() : null,
     nome: payload.nome.trim(),
     tamanho: payload.tamanho ? payload.tamanho.trim() : null,
     unidade: payload.unidade ? payload.unidade.trim() : 'un',
+    valor_unitario: valorUnitario,
     estoque_minimo: Math.max(0, Number(payload.estoque_minimo) || 0),
     localizacao: payload.localizacao ? payload.localizacao.trim() : null,
     observacao: payload.observacao ? payload.observacao.trim() : null,
@@ -1900,28 +2103,50 @@ export async function saveEpi(payload, id = null) {
     const item = {
       id: generateId(),
       ...cleanPayload,
-      quantidade_atual: estoqueInicial,
+      quantidade_atual: 0,
       ativo: true,
       created_at: new Date().toISOString(),
     };
     db.epis.push(item);
     saveDemoDb(db);
+
+    if (estoqueInicial > 0) {
+      await registrarEntradaEpi({
+        epi_id: item.id,
+        quantidade: estoqueInicial,
+        valor_unitario: valorUnitario,
+        fornecedor: 'Estoque inicial',
+        observacao: 'Saldo inicial no cadastro do EPI',
+      });
+    }
     return item;
   }
 
+  const { valor_unitario: _vu, ...legacyPayload } = cleanPayload;
+
   if (id) {
-    const { data, error } = await supabaseClient
+    let { data, error } = await supabaseClient
       .from('epis')
       .update(cleanPayload)
       .eq('id', id)
       .select('*')
       .single();
+    if (error && String(error.message || '').toLowerCase().includes('valor_unitario')) {
+      const retry = await supabaseClient
+        .from('epis')
+        .update(legacyPayload)
+        .eq('id', id)
+        .select('*')
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
     if (error) throw new Error(translateSupabaseError(error));
     return data;
   }
 
   const user = await getCurrentUser();
-  const { data, error } = await supabaseClient
+  let { data, error } = await supabaseClient
     .from('epis')
     .insert({
       ...cleanPayload,
@@ -1931,12 +2156,27 @@ export async function saveEpi(payload, id = null) {
     .select('*')
     .single();
 
+  if (error && String(error.message || '').toLowerCase().includes('valor_unitario')) {
+    const retry = await supabaseClient
+      .from('epis')
+      .insert({
+        ...legacyPayload,
+        quantidade_atual: 0,
+        created_by: user ? user.id : null,
+      })
+      .select('*')
+      .single();
+    data = retry.data;
+    error = retry.error;
+  }
+
   if (error) throw new Error(translateSupabaseError(error));
 
   if (estoqueInicial > 0) {
     await registrarEntradaEpi({
       epi_id: data.id,
       quantidade: estoqueInicial,
+      valor_unitario: valorUnitario,
       fornecedor: 'Estoque inicial',
       observacao: 'Saldo inicial no cadastro do EPI',
     });
@@ -1960,6 +2200,7 @@ export async function deleteEpi(epiId) {
     db.epi_kits.forEach((k) => {
       k.itens = (k.itens || []).filter((i) => i.epi_id !== epiId);
     });
+    db.epi_entradas = (db.epi_entradas || []).filter((ent) => ent.epi_id !== epiId);
     db.epis = db.epis.filter((e) => e.id !== epiId);
     saveDemoDb(db);
     return;
@@ -1997,43 +2238,77 @@ export async function deleteEpi(epiId) {
 export async function registrarEntradaEpi({
   epi_id,
   quantidade,
+  valor_unitario = 0,
   fornecedor = null,
   observacao = null,
   data_entrada = null,
+  fotos_urls = [],
 }) {
   const qty = Number(quantidade);
   if (!epi_id) throw new Error('Selecione o EPI.');
   if (!Number.isFinite(qty) || qty <= 0) {
     throw new Error('Informe uma quantidade válida maior que zero.');
   }
+  const unitPrice = Math.max(0, Number(Number(valor_unitario || 0).toFixed(2)) || 0);
+  const valorTotal = Number((qty * unitPrice).toFixed(2));
+  const cleanFotos = Array.isArray(fotos_urls) ? fotos_urls.filter(Boolean) : [];
   const isoDate = data_entrada
     ? new Date(data_entrada).toISOString()
     : new Date().toISOString();
 
   if (currentMode === 'demo') {
     const db = ensureDemoEpiStructures(loadDemoDb());
+    const user = getDemoSessionUser();
     const epi = db.epis.find((e) => e.id === epi_id);
     if (!epi) throw new Error('EPI não encontrado.');
     epi.quantidade_atual = Number((Number(epi.quantidade_atual) + qty).toFixed(2));
+    if (unitPrice > 0) {
+      epi.valor_unitario = unitPrice;
+    }
+    db.epi_entradas = db.epi_entradas || [];
     db.epi_entradas.push({
       id: generateId(),
       epi_id,
       quantidade: qty,
+      valor_unitario: unitPrice,
+      valor_total: valorTotal,
       fornecedor: fornecedor ? fornecedor.trim() : null,
       observacao: observacao ? observacao.trim() : null,
+      fotos_urls: cleanFotos,
+      registrado_por: user ? user.id : null,
       data_entrada: isoDate,
+      created_at: new Date().toISOString(),
     });
     saveDemoDb(db);
     return;
   }
 
-  const { error } = await supabaseClient.rpc('registrar_entrada_epi', {
+  const baseParams = {
     p_epi_id: epi_id,
     p_quantidade: qty,
     p_fornecedor: fornecedor || null,
     p_observacao: observacao || null,
     p_data_entrada: isoDate,
+  };
+
+  let { error } = await supabaseClient.rpc('registrar_entrada_epi', {
+    ...baseParams,
+    p_valor_unitario: unitPrice,
+    p_fotos_urls: cleanFotos,
   });
+
+  if (
+    error &&
+    (error.code === 'PGRST202' ||
+      error.code === '42883' ||
+      String(error.message || '').toLowerCase().includes('p_valor_unitario') ||
+      String(error.message || '').toLowerCase().includes('p_fotos_urls') ||
+      String(error.message || '').toLowerCase().includes('could not find the function'))
+  ) {
+    const retry = await supabaseClient.rpc('registrar_entrada_epi', baseParams);
+    error = retry.error;
+  }
+
   if (error) throw new Error(translateSupabaseError(error));
 }
 

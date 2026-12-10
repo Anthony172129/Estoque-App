@@ -50,6 +50,7 @@ import {
   apagarNotaSaida,
   estornarMovimentacao,
   uploadNotaFoto,
+  uploadMultiplasFotos,
   atualizarAssinaturaNota,
   listEpiBundle,
 } from './dataService.js';
@@ -66,6 +67,8 @@ import {
   showToast,
   openModal,
   closeModal,
+  bindDoubleClickEdit,
+  openPhotosLightboxModal,
 } from './ui.js';
 
 const SIDENAV_EXPANDED_KEY = 'estoque_app_sidenav_expanded';
@@ -76,10 +79,16 @@ const state = {
   route: 'saidas', // 'saidas' | 'estoque' | 'epi' | 'funcionarios' | 'relatorio' | 'configuracoes'
   saidasSubTab: 'nao_assinadas', // 'nao_assinadas' | 'assinadas'
   estoqueSubTab: 'materiais', // 'materiais' | 'entradas'
-  epiSubTab: 'catalogo', // 'catalogo' | 'kits' | 'saidas'
+  epiSubTab: 'catalogo', // 'catalogo' | 'kits' | 'saidas' | 'gastos'
   sidenavExpanded: localStorage.getItem(SIDENAV_EXPANDED_KEY) === 'true',
   mobileNavOpen: false,
   loading: false,
+
+  // PWA (App instalável)
+  deferredInstallPrompt: null,
+  pwaInstalled:
+    window.matchMedia('(display-mode: standalone)').matches ||
+    Boolean(window.navigator.standalone),
 
   // Dados em memória
   materiais: [],
@@ -90,9 +99,11 @@ const state = {
   assinaturaSupported: true,
   expandedNotaIds: new Set(),
   epis: [],
+  epiEntradas: [],
   epiKits: [],
   epiSaidas: [],
   epiSchemaReady: true,
+  epiPrecosFotosReady: true,
   expandedEpiNotaIds: new Set(),
   profiles: [],
 
@@ -112,11 +123,40 @@ const state = {
 };
 
 // ============================================================================
-// INICIALIZAÇÃO E ROTEAMENTO
+// INICIALIZAÇÃO, PWA E ROTEAMENTO
 // ============================================================================
+
+function initPwaSupport() {
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js').catch(() => {
+        // Silencioso em ambientes que não suportam SW
+      });
+    });
+  }
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    state.deferredInstallPrompt = e;
+    if (state.user && state.route === 'configuracoes') {
+      renderMainView();
+    }
+  });
+
+  window.addEventListener('appinstalled', () => {
+    state.pwaInstalled = true;
+    state.deferredInstallPrompt = null;
+    showToast('Estoque-App instalado na tela inicial!', 'success');
+    if (state.user && state.route === 'configuracoes') {
+      renderMainView();
+    }
+  });
+}
 
 function parseRouteFromHash() {
   const hash = (window.location.hash || '').replace(/^#\/?/, '').trim();
+  if (hash === 'colaboradores') return 'funcionarios';
+  if (hash === 'sms') return 'epi';
   const valid = ['saidas', 'estoque', 'epi', 'funcionarios', 'relatorio', 'configuracoes'];
   return valid.includes(hash) ? hash : 'saidas';
 }
@@ -169,6 +209,7 @@ function navigateTo(route) {
 
 async function bootstrap() {
   initTheme();
+  initPwaSupport();
   onThemeChange(() => {
     if (state.user && state.route === 'configuracoes') {
       renderMainView();
@@ -234,7 +275,14 @@ async function loadAllData() {
         listProfiles(),
         canSeeEpi
           ? listEpiBundle()
-          : Promise.resolve({ epis: [], kits: [], saidas: [], schemaReady: true }),
+          : Promise.resolve({
+              epis: [],
+              entradas: [],
+              kits: [],
+              saidas: [],
+              schemaReady: true,
+              precosFotosReady: true,
+            }),
       ]);
     state.materiais = materiais;
     state.funcionarios = funcionarios;
@@ -244,9 +292,11 @@ async function loadAllData() {
     state.assinaturaSupported = notasResult.assinaturaSupported !== false;
     state.profiles = profiles;
     state.epis = epiBundle.epis || [];
+    state.epiEntradas = epiBundle.entradas || [];
     state.epiKits = epiBundle.kits || [];
     state.epiSaidas = epiBundle.saidas || [];
     state.epiSchemaReady = epiBundle.schemaReady !== false;
+    state.epiPrecosFotosReady = epiBundle.precosFotosReady !== false;
 
     // Atualiza o perfil atual caso o cargo tenha mudado no banco
     if (state.user) {
@@ -316,8 +366,8 @@ function renderApp() {
         <nav class="sidenav__nav">
           ${renderNavItem('saidas', 'Saídas', ICONS.saidas)}
           ${renderNavItem('estoque', 'Estoque', ICONS.estoque)}
-          ${canSeeEpi ? renderNavItem('epi', 'EPI', ICONS.epi) : ''}
-          ${renderNavItem('funcionarios', 'Funcionários', ICONS.funcionarios)}
+          ${canSeeEpi ? renderNavItem('epi', 'SMS', ICONS.epi) : ''}
+          ${renderNavItem('funcionarios', 'Colaboradores', ICONS.funcionarios)}
           ${renderNavItem('relatorio', 'Relatório', ICONS.relatorio)}
         </nav>
 
@@ -414,9 +464,9 @@ function getRouteTitle(route) {
     case 'estoque':
       return 'Estoque';
     case 'epi':
-      return 'EPI';
+      return 'SMS';
     case 'funcionarios':
-      return 'Funcionários';
+      return 'Colaboradores';
     case 'relatorio':
       return 'Relatório';
     case 'configuracoes':
@@ -484,6 +534,7 @@ async function handleLogout() {
     state.saidasLegacyMode = false;
     state.expandedNotaIds.clear();
     state.epis = [];
+    state.epiEntradas = [];
     state.epiKits = [];
     state.epiSaidas = [];
     state.expandedEpiNotaIds.clear();
@@ -822,11 +873,12 @@ function renderSaidasView(container) {
     if (!query) return true;
     const numStr = formatNotaNumero(nota.numero);
     const funcName = (nota.funcionario && nota.funcionario.nome) || '';
+    const funcCargo = (nota.funcionario && nota.funcionario.cargo) || '';
     const obs = nota.observacao || '';
     const itensText = (nota.itens || [])
       .map((i) => `${(i.material && i.material.codigo) || ''} ${(i.material && i.material.nome) || ''}`)
       .join(' ');
-    return `${numStr} ${nota.numero || ''} ${funcName} ${obs} ${itensText}`
+    return `${numStr} ${nota.numero || ''} ${funcName} ${funcCargo} ${obs} ${itensText}`
       .toLowerCase()
       .includes(query);
   });
@@ -897,19 +949,19 @@ function renderSaidasView(container) {
               type="search"
               id="filter-saidas-search"
               class="input input--search"
-              placeholder="Buscar por nº da nota, material, código, funcionário ou observação..."
+              placeholder="Buscar por nº da nota, material, código, colaborador, cargo ou observação..."
               value="${escapeHtml(state.filters.saidasSearch)}"
             />
           </div>
-          <select id="filter-saidas-func" class="input select-compact" aria-label="Filtrar por funcionário">
-            <option value="all">Todos os funcionários</option>
+          <select id="filter-saidas-func" class="input select-compact" aria-label="Filtrar por colaborador">
+            <option value="all">Todos os colaboradores</option>
             ${state.funcionarios
               .map(
                 (f) => `
               <option value="${escapeHtml(f.id)}" ${
                   funcFilter === f.id ? 'selected' : ''
                 }>
-                ${escapeHtml(f.nome)}
+                ${escapeHtml(f.nome)}${f.cargo ? ` (${escapeHtml(f.cargo)})` : ''}
               </option>
             `
               )
@@ -950,7 +1002,7 @@ function renderSaidasView(container) {
                   <article class="nota-card ${isExpanded ? 'nota-card--expanded' : ''}" data-nota-card="${escapeHtml(
                   nota.id
                 )}">
-                    <div class="nota-card__header">
+                    <div class="nota-card__header" title="Dê 2 cliques para editar a nota">
                       <button
                         type="button"
                         class="nota-card__toggle"
@@ -967,8 +1019,13 @@ function renderSaidasView(container) {
                         <div class="nota-card__summary">
                           <div class="nota-card__title-row">
                             <span class="cell-primary">${escapeHtml(
-                              func.nome || 'Funcionário não informado'
+                              func.nome || 'Colaborador não informado'
                             )}</span>
+                            ${
+                              func.cargo
+                                ? `<span class="cargo-inline">${escapeHtml(func.cargo)}</span>`
+                                : ''
+                            }
                             <span class="nota-count-pill mono">${escapeHtml(
                               itemCountLabel
                             )}</span>
@@ -1096,7 +1153,7 @@ function renderSaidasView(container) {
 
                           <div class="nota-card__meta">
                             <div class="nota-card__meta-info">
-                              <span><strong>Funcionário:</strong> ${escapeHtml(
+                              <span><strong>Colaborador:</strong> ${escapeHtml(
                                 func.nome || '—'
                               )}${
                                 func.cargo || func.setor
@@ -1218,6 +1275,19 @@ function renderSaidasView(container) {
       const nota = state.saidas.find((n) => n.id === btn.dataset.deleteNota);
       if (nota) handleApagarNotaSaida(nota);
     });
+  });
+
+  // 2 cliques no cabeçalho da Nota de Saída abre modo de edição
+  container.querySelectorAll('[data-nota-card]').forEach((card) => {
+    const header = card.querySelector('.nota-card__header');
+    bindDoubleClickEdit(
+      header,
+      () => {
+        const nota = state.saidas.find((n) => n.id === card.dataset.notaCard);
+        if (nota) openEditNotaSaida(nota);
+      },
+      { allowSelectors: ['.nota-card__toggle'] }
+    );
   });
 }
 
@@ -1348,6 +1418,14 @@ function renderEstoqueView(container) {
         if (mat) handleDeleteMaterial(mat);
       });
     });
+
+    // 2 cliques na linha do material abre modo de edição
+    container.querySelectorAll('tr[data-material-row]').forEach((row) => {
+      bindDoubleClickEdit(row, () => {
+        const mat = state.materiais.find((m) => m.id === row.dataset.materialRow);
+        if (mat) openMaterialModal(mat);
+      });
+    });
   } else {
     const search = document.getElementById('filter-entradas-search');
     search.addEventListener('input', (e) => {
@@ -1364,6 +1442,19 @@ function renderEstoqueView(container) {
       btn.addEventListener('click', () =>
         handleEstornar(btn.dataset.estornarId, 'entrada')
       );
+    });
+
+    container.querySelectorAll('[data-view-entrada-fotos]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ent = state.movimentacoes.find((m) => m.id === btn.dataset.viewEntradaFotos);
+        if (ent) {
+          const nome = (ent.material && ent.material.nome) || 'Entrada';
+          openPhotosLightboxModal(
+            ent.fotos_urls || [],
+            `Fotos — ${nome} (${formatDateTime(ent.data_movimentacao)})`
+          );
+        }
+      });
     });
   }
 }
@@ -1436,7 +1527,9 @@ function renderMateriaisTableMarkup() {
             ${filtered
               .map(
                 (m) => `
-              <tr>
+              <tr class="dblclick-row" data-material-row="${escapeHtml(
+                m.id
+              )}" title="Dê 2 cliques para editar">
                 <td class="mono text-nowrap">${escapeHtml(m.codigo || '—')}</td>
                 <td>
                   <div class="cell-primary">${escapeHtml(m.nome)}</div>
@@ -1560,6 +1653,7 @@ function renderEntradasTableMarkup(entradas) {
               <th>Qtd.</th>
               <th>Fornecedor / NF</th>
               <th>Observação</th>
+              <th>Fotos</th>
               <th>Registrado por</th>
               ${canReverse ? '<th class="col-actions">Ações</th>' : ''}
             </tr>
@@ -1569,6 +1663,7 @@ function renderEntradasTableMarkup(entradas) {
               .map((e) => {
                 const mat = e.material || {};
                 const autor = e.registrado_por_profile || {};
+                const fotos = Array.isArray(e.fotos_urls) ? e.fotos_urls : [];
                 return `
                   <tr>
                     <td class="mono text-nowrap">${escapeHtml(
@@ -1593,6 +1688,23 @@ function renderEntradasTableMarkup(entradas) {
                     </td>
                     <td>${escapeHtml(e.fornecedor || '—')}</td>
                     <td class="cell-obs">${escapeHtml(e.observacao || '—')}</td>
+                    <td class="text-nowrap">
+                      ${
+                        fotos.length > 0
+                          ? `
+                        <button
+                          type="button"
+                          class="btn btn--xs btn--soft-neutral"
+                          data-view-entrada-fotos="${escapeHtml(e.id)}"
+                          title="Ver fotos anexadas"
+                        >
+                          <span class="btn__icon">${ICONS.images}</span>
+                          <span>${fotos.length}</span>
+                        </button>
+                      `
+                          : '<span class="cell-secondary">—</span>'
+                      }
+                    </td>
                     <td class="cell-secondary">${escapeHtml(autor.nome || '—')}</td>
                     ${
                       canReverse
@@ -1624,7 +1736,7 @@ function renderEntradasTableMarkup(entradas) {
 }
 
 // ============================================================================
-// VIEW 3: FUNCIONÁRIOS
+// VIEW 3: COLABORADORES
 // ============================================================================
 
 function renderFuncionariosView(container) {
@@ -1647,16 +1759,14 @@ function renderFuncionariosView(container) {
       .includes(query);
   });
 
-  const activeCount = state.funcionarios.filter((f) => f.ativo).length;
-
   container.innerHTML = `
     <section class="page">
       <div class="page-header page-header--stacked">
-        <h1 class="page-title">Funcionários</h1>
+        <h1 class="page-title">Colaboradores</h1>
         <div class="page-actions">
           <button type="button" class="btn btn--primary" id="btn-novo-funcionario">
             <span class="btn__icon">${ICONS.plus}</span>
-            <span>Novo Funcionário</span>
+            <span>Novo Colaborador</span>
           </button>
         </div>
       </div>
@@ -1669,7 +1779,7 @@ function renderFuncionariosView(container) {
               type="search"
               id="filter-func-search"
               class="input input--search"
-              placeholder="Buscar por nome, matrícula, cargo ou setor..."
+              placeholder="Buscar colaborador por nome, matrícula, cargo ou setor..."
               value="${escapeHtml(state.filters.funcionariosSearch)}"
             />
           </div>
@@ -1685,7 +1795,7 @@ function renderFuncionariosView(container) {
             ? `
           <div class="empty-state">
             <div class="empty-state__icon">${ICONS.funcionarios}</div>
-            <h3>Nenhum funcionário encontrado</h3>
+            <h3>Nenhum colaborador encontrado</h3>
             <p>${
               state.funcionarios.length === 0
                 ? 'Cadastre os colaboradores da empresa para selecioná-los ao registrar saídas.'
@@ -1698,7 +1808,7 @@ function renderFuncionariosView(container) {
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>Funcionário</th>
+                  <th>Colaborador</th>
                   <th>Matrícula</th>
                   <th>Cargo / Função</th>
                   <th>Setor</th>
@@ -1711,7 +1821,9 @@ function renderFuncionariosView(container) {
                 ${filtered
                   .map(
                     (f) => `
-                  <tr>
+                  <tr class="dblclick-row" data-func-row="${escapeHtml(
+                    f.id
+                  )}" title="Dê 2 cliques para editar">
                     <td>
                       <div class="person-cell">
                         <span class="avatar avatar--sm">${escapeHtml(
@@ -1744,8 +1856,8 @@ function renderFuncionariosView(container) {
                           type="button"
                           class="icon-btn"
                           data-edit-func="${escapeHtml(f.id)}"
-                          title="Editar funcionário"
-                          aria-label="Editar funcionário"
+                          title="Editar colaborador"
+                          aria-label="Editar colaborador"
                         >
                           ${ICONS.edit}
                         </button>
@@ -1798,13 +1910,21 @@ function renderFuncionariosView(container) {
       try {
         await saveFuncionario({ ...func, ativo: !func.ativo }, func.id);
         showToast(
-          `Funcionário ${!func.ativo ? 'reativado' : 'desativado'} com sucesso.`,
+          `Colaborador ${!func.ativo ? 'reativado' : 'desativado'} com sucesso.`,
           'success'
         );
         await refreshDataAndRender(true);
       } catch (err) {
-        showToast(err.message || 'Erro ao atualizar funcionário.', 'error');
+        showToast(err.message || 'Erro ao atualizar colaborador.', 'error');
       }
+    });
+  });
+
+  // 2 cliques na linha do colaborador abre modo de edição
+  container.querySelectorAll('tr[data-func-row]').forEach((row) => {
+    bindDoubleClickEdit(row, () => {
+      const func = state.funcionarios.find((f) => f.id === row.dataset.funcRow);
+      if (func) openFuncionarioModal(func);
     });
   });
 }
@@ -1994,6 +2114,49 @@ function renderConfiguracoesView(container) {
           </div>
         </div>
 
+        <!-- Aplicativo Instalável (Celular / PWA) -->
+        <div class="panel panel--padded settings-span-2">
+          <div class="section-head">
+            <h2>Aplicativo no Celular (PWA)</h2>
+            <p>Instale o Estoque-App na tela inicial do seu celular para abrir em tela cheia como um app nativo.</p>
+          </div>
+          <div class="pwa-install-box">
+            <div class="pwa-install-box__info">
+              <span class="pwa-install-box__icon">${ICONS.smartphone}</span>
+              <div>
+                <strong>${
+                  state.pwaInstalled
+                    ? 'App instalado neste dispositivo'
+                    : state.deferredInstallPrompt
+                    ? 'Pronto para instalar neste dispositivo'
+                    : 'Adicionar à tela inicial do celular'
+                }</strong>
+                <p class="cell-secondary">
+                  ${
+                    state.pwaInstalled
+                      ? 'Você já está usando o Estoque-App em modo aplicativo.'
+                      : state.deferredInstallPrompt
+                      ? 'Toque no botão ao lado para instalar com ícone na tela inicial.'
+                      : 'No Android (Chrome / Samsung Internet), abra o menu ⋮ do navegador e toque em "Instalar aplicativo" ou "Adicionar à tela inicial". No iPhone (Safari), toque em Compartilhar e "Adicionar à Tela de Início".'
+                  }
+                </p>
+              </div>
+            </div>
+            ${
+              !state.pwaInstalled && state.deferredInstallPrompt
+                ? `
+              <button type="button" class="btn btn--primary btn--sm" id="btn-install-pwa">
+                <span class="btn__icon">${ICONS.smartphone}</span>
+                <span>Instalar App</span>
+              </button>
+            `
+                : state.pwaInstalled
+                ? '<span class="status-pill status-pill--ok">Instalado</span>'
+                : ''
+            }
+          </div>
+        </div>
+
         <!-- Conexão Supabase -->
         <div class="panel panel--padded settings-span-2">
           <div class="section-head">
@@ -2077,6 +2240,24 @@ function renderConfiguracoesView(container) {
     });
   });
 
+  const installBtn = document.getElementById('btn-install-pwa');
+  if (installBtn && state.deferredInstallPrompt) {
+    installBtn.addEventListener('click', async () => {
+      const promptEvent = state.deferredInstallPrompt;
+      if (!promptEvent) return;
+      promptEvent.prompt();
+      try {
+        const { outcome } = await promptEvent.userChoice;
+        if (outcome === 'accepted') {
+          state.deferredInstallPrompt = null;
+          renderConfiguracoesView(container);
+        }
+      } catch {
+        // Ignora se cancelado
+      }
+    });
+  }
+
   document
     .getElementById('btn-settings-sb')
     .addEventListener('click', openSupabaseConfigModal);
@@ -2092,7 +2273,7 @@ function renderConfiguracoesView(container) {
 }
 
 // ============================================================================
-// MODAIS: MOVIMENTAÇÃO (SAÍDA / ENTRADA), MATERIAL, FUNCIONÁRIO, SUPABASE
+// MODAIS: MOVIMENTAÇÃO (SAÍDA / ENTRADA), MATERIAL, COLABORADOR, SUPABASE
 // ============================================================================
 
 function openMovimentacaoModal(tipo, preselectedMaterialId = '') {
@@ -2108,7 +2289,7 @@ function openMovimentacaoModal(tipo, preselectedMaterialId = '') {
     return;
   }
   if (isSaida && activeFuncionarios.length === 0) {
-    showToast('Cadastre pelo menos um funcionário ativo antes de registrar uma saída.', 'warning');
+    showToast('Cadastre pelo menos um colaborador ativo antes de registrar uma saída.', 'warning');
     navigateTo('funcionarios');
     return;
   }
@@ -2196,6 +2377,19 @@ function openMovimentacaoModal(tipo, preselectedMaterialId = '') {
           ></textarea>
         </div>
 
+        <div class="field">
+          <label for="mov-fotos" class="field__label">Fotos da Entrada / Nota Fiscal (uma ou mais da galeria)</label>
+          <input
+            type="file"
+            id="mov-fotos"
+            class="input input--file"
+            accept="image/*"
+            multiple
+          />
+          <span class="field__hint">Toque para selecionar uma ou várias imagens da galeria do celular.</span>
+          <div class="photo-thumbs" id="mov-thumbs"></div>
+        </div>
+
         <div id="mov-feedback" class="form-feedback"></div>
 
         <div class="modal__footer">
@@ -2208,6 +2402,50 @@ function openMovimentacaoModal(tipo, preselectedMaterialId = '') {
     `,
     onMount(modal) {
       modal.querySelector('#mov-cancel').addEventListener('click', () => closeModal());
+      const fotosInput = modal.querySelector('#mov-fotos');
+      const thumbsEl = modal.querySelector('#mov-thumbs');
+      const selectedFiles = [];
+
+      const renderThumbs = () => {
+        if (selectedFiles.length === 0) {
+          thumbsEl.innerHTML = '';
+          return;
+        }
+        thumbsEl.innerHTML = selectedFiles
+          .map(
+            (item, idx) => `
+          <div class="photo-thumb">
+            <img src="${item.previewUrl}" alt="Foto ${idx + 1}" />
+            <button type="button" class="photo-thumb__remove" data-remove-thumb="${idx}" aria-label="Remover foto">
+              ${ICONS.close}
+            </button>
+          </div>
+        `
+          )
+          .join('');
+        thumbsEl.querySelectorAll('[data-remove-thumb]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const idx = Number(btn.dataset.removeThumb);
+            if (selectedFiles[idx]) {
+              URL.revokeObjectURL(selectedFiles[idx].previewUrl);
+              selectedFiles.splice(idx, 1);
+              renderThumbs();
+            }
+          });
+        });
+      };
+
+      fotosInput.addEventListener('change', () => {
+        const files = Array.from(fotosInput.files || []);
+        files.forEach((file) => {
+          if (file.type && file.type.startsWith('image/')) {
+            selectedFiles.push({ file, previewUrl: URL.createObjectURL(file) });
+          }
+        });
+        fotosInput.value = '';
+        renderThumbs();
+      });
+
       const form = modal.querySelector('#mov-form');
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -2223,9 +2461,23 @@ function openMovimentacaoModal(tipo, preselectedMaterialId = '') {
         const fornecedor = modal.querySelector('#mov-fornecedor').value;
 
         submit.disabled = true;
-        submit.textContent = 'Salvando...';
+        submit.textContent =
+          selectedFiles.length > 0
+            ? `Enviando ${selectedFiles.length} ${
+                selectedFiles.length === 1 ? 'foto' : 'fotos'
+              }...`
+            : 'Salvando...';
 
         try {
+          const fotosUrls =
+            selectedFiles.length > 0
+              ? await uploadMultiplasFotos(
+                  material_id,
+                  selectedFiles.map((s) => s.file),
+                  'mat-entrada'
+                )
+              : [];
+
           await registrarMovimentacao({
             tipo: 'entrada',
             material_id,
@@ -2233,7 +2485,9 @@ function openMovimentacaoModal(tipo, preselectedMaterialId = '') {
             fornecedor,
             observacao,
             data_movimentacao,
+            fotos_urls: fotosUrls,
           });
+          selectedFiles.forEach((s) => URL.revokeObjectURL(s.previewUrl));
           closeModal();
           showToast('Entrada registrada e estoque atualizado!', 'success');
           await refreshDataAndRender(true);
@@ -2342,7 +2596,7 @@ function openSaidaFormModal({
       <form id="saida-form" class="form-stack">
         <div class="form-row">
           <div class="field">
-            <label for="saida-funcionario" class="field__label">Funcionário responsável *</label>
+            <label for="saida-funcionario" class="field__label">Colaborador responsável *</label>
             <select id="saida-funcionario" class="input" required>
               <option value="">Selecione quem retirou...</option>
               ${activeFuncionarios
@@ -2682,7 +2936,7 @@ function openNotaSaidaModal(nota) {
 
         <div class="receipt__meta-grid">
           <div class="receipt__meta-box">
-            <span class="receipt__meta-label">Funcionário (Retirou)</span>
+            <span class="receipt__meta-label">Colaborador (Retirou)</span>
             <strong>${escapeHtml(func.nome || 'Não informado')}</strong>
             <span class="cell-secondary">${escapeHtml(
               [func.matricula, func.cargo, func.setor].filter(Boolean).join(' • ') || '—'
@@ -2879,7 +3133,7 @@ function openAssinarFotoModal(nota, { mode = 'sign' } = {}) {
 
         <div class="field">
           <label for="nota-foto-file" class="field__label">
-            ${isSignFlow ? 'Foto da nota assinada (opcional)' : 'Selecionar foto (câmera ou galeria)'}
+            ${isSignFlow ? 'Foto da nota assinada da galeria (opcional)' : 'Selecionar foto da galeria'}
           </label>
           <input
             type="file"
@@ -3262,8 +3516,8 @@ function openFuncionarioModal(existing = null) {
   const isEdit = Boolean(existing);
 
   openModal({
-    title: isEdit ? 'Editar Funcionário' : 'Novo Funcionário',
-    subtitle: 'Funcionários ativos aparecem disponíveis na seleção ao registrar uma Saída.',
+    title: isEdit ? 'Editar Colaborador' : 'Novo Colaborador',
+    subtitle: 'Colaboradores ativos aparecem disponíveis na seleção ao registrar uma Saída.',
     bodyHtml: `
       <form id="func-form" class="form-stack">
         <div class="field">
@@ -3324,7 +3578,7 @@ function openFuncionarioModal(existing = null) {
         <div class="modal__footer">
           <button type="button" class="btn btn--secondary" id="func-cancel">Cancelar</button>
           <button type="submit" class="btn btn--primary" id="func-submit">
-            ${isEdit ? 'Salvar Alterações' : 'Cadastrar Funcionário'}
+            ${isEdit ? 'Salvar Alterações' : 'Cadastrar Colaborador'}
           </button>
         </div>
       </form>
@@ -3354,15 +3608,15 @@ function openFuncionarioModal(existing = null) {
           );
           closeModal();
           showToast(
-            isEdit ? 'Funcionário atualizado!' : 'Funcionário cadastrado com sucesso!',
+            isEdit ? 'Colaborador atualizado!' : 'Colaborador cadastrado com sucesso!',
             'success'
           );
           await refreshDataAndRender(true);
         } catch (err) {
           feedback.className = 'form-feedback form-feedback--error';
-          feedback.textContent = err.message || 'Erro ao salvar funcionário.';
+          feedback.textContent = err.message || 'Erro ao salvar colaborador.';
           submit.disabled = false;
-          submit.textContent = isEdit ? 'Salvar Alterações' : 'Cadastrar Funcionário';
+          submit.textContent = isEdit ? 'Salvar Alterações' : 'Cadastrar Colaborador';
         }
       });
     },

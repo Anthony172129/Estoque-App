@@ -1,0 +1,32 @@
+{
+  "name": "Estoque-App — Almoxarifado",
+  "short_name": "EstoqueApp",
+  "description": "Controle de Entradas, Saídas, Colaboradores, SMS (EPIs) e Relatórios do Almoxarifado.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0D1117",
+  "theme_color": "#1D5BBF",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "./assets/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
