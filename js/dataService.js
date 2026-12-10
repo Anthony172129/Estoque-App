@@ -1134,6 +1134,7 @@ export async function listNotasSaida() {
             return {
               ...item,
               quantidade: Number(item.quantidade),
+              quantidade_devolvida: Number(item.quantidade_devolvida) || 0,
               material: mat
                 ? { id: mat.id, codigo: mat.codigo, nome: mat.nome, unidade: mat.unidade }
                 : null,
@@ -1141,6 +1142,13 @@ export async function listNotasSaida() {
           });
         return {
           ...nota,
+          assinada: Boolean(nota.assinada),
+          assinada_em: nota.assinada_em || null,
+          foto_assinatura_url: nota.foto_assinatura_url || null,
+          continua: Boolean(nota.continua),
+          continua_em: nota.continua_em || null,
+          devolucao_registrada_em: nota.devolucao_registrada_em || null,
+          devolucao_observacao: nota.devolucao_observacao || null,
           funcionario: func
             ? {
                 id: func.id,
@@ -1159,70 +1167,78 @@ export async function listNotasSaida() {
       })
       .sort((a, b) => new Date(b.data_saida) - new Date(a.data_saida));
 
-    return { notas, legacyMode: false, assinaturaSupported: true };
+    return {
+      notas,
+      legacyMode: false,
+      assinaturaSupported: true,
+      devolucaoContinuoSupported: true,
+    };
   }
+
+  const buildSelect = ({ withAssinatura, withDevolucaoContinuo }) => `
+    id,
+    numero,
+    funcionario_id,
+    observacao,
+    ${withAssinatura ? 'assinada, assinada_em, foto_assinatura_url,' : ''}
+    ${
+      withDevolucaoContinuo
+        ? 'continua, continua_em, devolucao_registrada_em, devolucao_observacao,'
+        : ''
+    }
+    registrado_por,
+    data_saida,
+    created_at,
+    updated_at,
+    funcionario:funcionarios ( id, nome, matricula, cargo, setor ),
+    registrado_por_profile:profiles!saidas_registrado_por_fkey ( id, nome, cargo ),
+    itens:saida_itens (
+      id,
+      material_id,
+      quantidade,
+      ${withDevolucaoContinuo ? 'quantidade_devolvida,' : ''}
+      ordem,
+      material:materiais ( id, codigo, nome, unidade )
+    )
+  `;
+
+  let assinaturaSupported = true;
+  let devolucaoContinuoSupported = true;
 
   let { data, error } = await supabaseClient
     .from('saidas')
-    .select(
-      `
-      id,
-      numero,
-      funcionario_id,
-      observacao,
-      assinada,
-      assinada_em,
-      foto_assinatura_url,
-      registrado_por,
-      data_saida,
-      created_at,
-      updated_at,
-      funcionario:funcionarios ( id, nome, matricula, cargo, setor ),
-      registrado_por_profile:profiles!saidas_registrado_por_fkey ( id, nome, cargo ),
-      itens:saida_itens (
-        id,
-        material_id,
-        quantidade,
-        ordem,
-        material:materiais ( id, codigo, nome, unidade )
-      )
-    `
-    )
+    .select(buildSelect({ withAssinatura: true, withDevolucaoContinuo: true }))
     .order('data_saida', { ascending: false })
     .limit(200);
 
-  let assinaturaSupported = true;
+  // Fallback suave caso a migração de devolução/contínuo ainda não tenha rodado
+  if (
+    error &&
+    (String(error.message || '').toLowerCase().includes('continua') ||
+      String(error.message || '').toLowerCase().includes('devolucao') ||
+      String(error.message || '').toLowerCase().includes('quantidade_devolvida'))
+  ) {
+    devolucaoContinuoSupported = false;
+    const retry1 = await supabaseClient
+      .from('saidas')
+      .select(buildSelect({ withAssinatura: true, withDevolucaoContinuo: false }))
+      .order('data_saida', { ascending: false })
+      .limit(200);
+    data = retry1.data;
+    error = retry1.error;
+  }
 
   // Fallback suave caso a migração das colunas assinada/foto ainda não tenha rodado
   if (error && String(error.message || '').toLowerCase().includes('assinada')) {
     assinaturaSupported = false;
-    const retry = await supabaseClient
+    devolucaoContinuoSupported = false;
+    const retry2 = await supabaseClient
       .from('saidas')
-      .select(
-        `
-        id,
-        numero,
-        funcionario_id,
-        observacao,
-        registrado_por,
-        data_saida,
-        created_at,
-        updated_at,
-        funcionario:funcionarios ( id, nome, matricula, cargo, setor ),
-        registrado_por_profile:profiles!saidas_registrado_por_fkey ( id, nome, cargo ),
-        itens:saida_itens (
-          id,
-          material_id,
-          quantidade,
-          ordem,
-          material:materiais ( id, codigo, nome, unidade )
-        )
-      `
-      )
+      .select(buildSelect({ withAssinatura: false, withDevolucaoContinuo: false }))
       .order('data_saida', { ascending: false })
       .limit(200);
-    data = retry.data;
-    error = retry.error;
+    data = retry2.data;
+    error = retry2.error;
   }
 
   if (error) {
@@ -1232,6 +1248,7 @@ export async function listNotasSaida() {
         notas: groupLegacyMovimentacoesIntoNotas(legacySaidas),
         legacyMode: true,
         assinaturaSupported: false,
+        devolucaoContinuoSupported: false,
       };
     }
     throw new Error(translateSupabaseError(error));
@@ -1242,13 +1259,26 @@ export async function listNotasSaida() {
     assinada: Boolean(n.assinada),
     assinada_em: n.assinada_em || null,
     foto_assinatura_url: n.foto_assinatura_url || null,
+    continua: Boolean(n.continua),
+    continua_em: n.continua_em || null,
+    devolucao_registrada_em: n.devolucao_registrada_em || null,
+    devolucao_observacao: n.devolucao_observacao || null,
     itens: [...(n.itens || [])]
       .sort((a, b) => (a.ordem || 0) - (b.ordem || 0))
-      .map((i) => ({ ...i, quantidade: Number(i.quantidade) })),
+      .map((i) => ({
+        ...i,
+        quantidade: Number(i.quantidade),
+        quantidade_devolvida: Number(i.quantidade_devolvida) || 0,
+      })),
     legacy: false,
   }));
 
-  return { notas, legacyMode: false, assinaturaSupported };
+  return {
+    notas,
+    legacyMode: false,
+    assinaturaSupported,
+    devolucaoContinuoSupported,
+  };
 }
 
 export async function criarNotaSaida({
@@ -1258,7 +1288,7 @@ export async function criarNotaSaida({
   data_saida = null,
 }) {
   if (!funcionario_id) {
-    throw new Error('Selecione o funcionário responsável pela saída.');
+    throw new Error('Selecione o colaborador responsável pela saída.');
   }
   const normalizedItems = normalizeNotaItens(itens);
   const isoDate = data_saida
@@ -1303,6 +1333,13 @@ export async function criarNotaSaida({
       numero,
       funcionario_id,
       observacao: cleanObs,
+      assinada: false,
+      assinada_em: null,
+      foto_assinatura_url: null,
+      continua: false,
+      continua_em: null,
+      devolucao_registrada_em: null,
+      devolucao_observacao: null,
       registrado_por: user ? user.id : null,
       data_saida: isoDate,
       created_at: new Date().toISOString(),
@@ -1310,6 +1347,7 @@ export async function criarNotaSaida({
         id: generateId(),
         material_id: item.material_id,
         quantidade: item.quantidade,
+        quantidade_devolvida: 0,
         ordem,
       })),
     };
@@ -1369,7 +1407,7 @@ export async function atualizarNotaSaida(
   { funcionario_id, itens, observacao = null, data_saida = null }
 ) {
   if (!funcionario_id) {
-    throw new Error('Selecione o funcionário responsável pela saída.');
+    throw new Error('Selecione o colaborador responsável pela saída.');
   }
   const normalizedItems = normalizeNotaItens(itens);
   const isoDate = data_saida
@@ -1384,9 +1422,10 @@ export async function atualizarNotaSaida(
 
     const oldTotals = new Map();
     (nota.itens || []).forEach((i) => {
+      const netOut = Math.max(0, Number(i.quantidade) - (Number(i.quantidade_devolvida) || 0));
       oldTotals.set(
         i.material_id,
-        Number(((oldTotals.get(i.material_id) || 0) + Number(i.quantidade)).toFixed(2))
+        Number(((oldTotals.get(i.material_id) || 0) + netOut).toFixed(2))
       );
     });
 
@@ -1427,10 +1466,13 @@ export async function atualizarNotaSaida(
     nota.funcionario_id = funcionario_id;
     nota.observacao = cleanObs;
     nota.data_saida = isoDate;
+    nota.devolucao_registrada_em = null;
+    nota.devolucao_observacao = null;
     nota.itens = normalizedItems.map((item, ordem) => ({
       id: generateId(),
       material_id: item.material_id,
       quantidade: item.quantidade,
+      quantidade_devolvida: 0,
       ordem,
     }));
 
@@ -1457,6 +1499,133 @@ export async function atualizarNotaSaida(
   return data;
 }
 
+export async function registrarDevolucaoNotaSaida(
+  saidaId,
+  { itens, observacao = null }
+) {
+  if (!saidaId) throw new Error('Nota de saída inválida.');
+  if (!Array.isArray(itens) || itens.length === 0) {
+    throw new Error('Informe os itens para registrar a devolução.');
+  }
+
+  const normalized = itens.map((item) => {
+    const qty = Number(item.quantidade_devolvida);
+    if (!item.item_id) throw new Error('Item da nota inválido.');
+    if (!Number.isFinite(qty) || qty < 0) {
+      throw new Error('Informe uma quantidade devolvida válida (0 ou maior).');
+    }
+    return {
+      item_id: item.item_id,
+      quantidade_devolvida: Number(qty.toFixed(2)),
+    };
+  });
+
+  const cleanObs = observacao ? observacao.trim() : null;
+
+  if (currentMode === 'demo') {
+    const db = loadDemoDb();
+    const nota = (db.saidas || []).find((n) => n.id === saidaId);
+    if (!nota) throw new Error('Nota de saída não encontrada.');
+
+    for (const entry of normalized) {
+      const item = (nota.itens || []).find((i) => i.id === entry.item_id);
+      if (!item) throw new Error('Item da nota não encontrado.');
+      if (entry.quantidade_devolvida > Number(item.quantidade)) {
+        throw new Error(
+          `A quantidade devolvida (${entry.quantidade_devolvida}) não pode ultrapassar a saída (${item.quantidade}).`
+        );
+      }
+      const delta = Number(
+        (entry.quantidade_devolvida - (Number(item.quantidade_devolvida) || 0)).toFixed(2)
+      );
+      if (delta < 0) {
+        const mat = db.materiais.find((m) => m.id === item.material_id);
+        if (mat && Number(mat.quantidade_atual) < Math.abs(delta)) {
+          throw new Error(
+            `Estoque insuficiente para reduzir a devolução de "${mat.nome}".`
+          );
+        }
+      }
+    }
+
+    for (const entry of normalized) {
+      const item = (nota.itens || []).find((i) => i.id === entry.item_id);
+      const delta = Number(
+        (entry.quantidade_devolvida - (Number(item.quantidade_devolvida) || 0)).toFixed(2)
+      );
+      if (delta !== 0) {
+        const mat = db.materiais.find((m) => m.id === item.material_id);
+        if (mat) {
+          mat.quantidade_atual = Number((Number(mat.quantidade_atual) + delta).toFixed(2));
+        }
+      }
+      item.quantidade_devolvida = entry.quantidade_devolvida;
+    }
+
+    const temDevolucao = (nota.itens || []).some(
+      (i) => (Number(i.quantidade_devolvida) || 0) > 0
+    );
+    nota.devolucao_registrada_em = temDevolucao ? new Date().toISOString() : null;
+    nota.devolucao_observacao = cleanObs;
+    saveDemoDb(db);
+    return nota.id;
+  }
+
+  const { data, error } = await supabaseClient.rpc('registrar_devolucao_nota_saida', {
+    p_saida_id: saidaId,
+    p_itens: normalized,
+    p_observacao: cleanObs,
+  });
+
+  if (error) {
+    if (
+      error.code === 'PGRST202' ||
+      error.code === '42883' ||
+      String(error.message || '').toLowerCase().includes('registrar_devolucao_nota_saida')
+    ) {
+      throw new Error(
+        'Execute o SQL supabase/migration_devolucao_continuo.sql no Supabase para habilitar o controle de Devolução.'
+      );
+    }
+    throw new Error(translateSupabaseError(error));
+  }
+  return data;
+}
+
+export async function atualizarStatusContinuoNota(notaId, continua = true) {
+  if (!notaId) throw new Error('Nota de saída inválida.');
+  const payload = {
+    continua: Boolean(continua),
+    continua_em: continua ? new Date().toISOString() : null,
+  };
+
+  if (currentMode === 'demo') {
+    const db = loadDemoDb();
+    const target = (db.saidas || []).find((n) => n.id === notaId);
+    if (!target) throw new Error('Nota não encontrada.');
+    Object.assign(target, payload);
+    saveDemoDb(db);
+    return target;
+  }
+
+  const { data, error } = await supabaseClient
+    .from('saidas')
+    .update(payload)
+    .eq('id', notaId)
+    .select('id, continua, continua_em')
+    .single();
+
+  if (error) {
+    if (String(error.message || '').toLowerCase().includes('continua')) {
+      throw new Error(
+        'Execute o SQL supabase/migration_devolucao_continuo.sql no Supabase para habilitar a aba Contínuo.'
+      );
+    }
+    throw new Error(translateSupabaseError(error));
+  }
+  return data;
+}
+
 export async function apagarNotaSaida(nota) {
   if (!nota) throw new Error('Nota de saída inválida.');
 
@@ -1472,9 +1641,13 @@ export async function apagarNotaSaida(nota) {
     const target = db.saidas[idx];
     for (const item of target.itens || []) {
       const mat = db.materiais.find((m) => m.id === item.material_id);
-      if (mat) {
+      const pendente = Math.max(
+        0,
+        Number(item.quantidade) - (Number(item.quantidade_devolvida) || 0)
+      );
+      if (mat && pendente > 0) {
         mat.quantidade_atual = Number(
-          (Number(mat.quantidade_atual) + Number(item.quantidade)).toFixed(2)
+          (Number(mat.quantidade_atual) + pendente).toFixed(2)
         );
       }
     }

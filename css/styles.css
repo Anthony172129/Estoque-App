@@ -2654,6 +2654,102 @@ code {
   line-height: 1.45;
 }
 
+/* Devolução parcial/total e Contínuo */
+.btn--soft-info {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-color: transparent;
+}
+
+.btn--soft-info:hover:not(:disabled) {
+  filter: brightness(0.95);
+}
+
+.status-pill--info {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.count-pill--info,
+.top-tab--active .count-pill--info {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.saida-volta-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 2px 8px;
+}
+
+.devolucao-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.devolucao-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.devolucao-row {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.devolucao-row__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.devolucao-row__controls {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.devolucao-row__status {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex: 1;
+  min-width: 190px;
+}
+
+.devolucao-stock-delta {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--success-text);
+}
+
+.devolucao-stock-delta--neg {
+  color: var(--warning-text);
+}
+
 @media (max-width: 767px) {
   .kits-grid {
     grid-template-columns: 1fr;
@@ -2668,6 +2764,12 @@ code {
   .nota-card__right {
     justify-content: space-between;
     padding-left: 30px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .nota-card__right .row-actions {
+    flex-wrap: wrap;
   }
 
   .nota-card__body {
@@ -2689,6 +2791,10 @@ code {
 
   .photos-lightbox-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .devolucao-row__status {
+    align-items: flex-start;
   }
 }
 

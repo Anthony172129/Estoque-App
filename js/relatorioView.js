@@ -26,8 +26,12 @@ export function renderRelatorioView(container, { state, onRefresh, onNavigate })
     (acc, n) => acc + (Array.isArray(n.itens) ? n.itens.length : 0),
     0
   );
-  const notasAssinadas = notas.filter((n) => n.assinada).length;
-  const notasNaoAssinadas = notas.length - notasAssinadas;
+  const notasAssinadas = notas.filter((n) => n.assinada && !n.continua).length;
+  const notasContinuas = notas.filter((n) => n.assinada && n.continua).length;
+  const notasNaoAssinadas = notas.filter((n) => !n.assinada).length;
+  const notasComDevolucao = notas.filter((n) =>
+    (n.itens || []).some((i) => (Number(i.quantidade_devolvida) || 0) > 0)
+  ).length;
   const notasComFoto = notas.filter((n) => Boolean(n.foto_assinatura_url)).length;
 
   const canSeeEpi = hasPermission(state.user.cargo, 'accessEpi');
@@ -82,6 +86,14 @@ export function renderRelatorioView(container, { state, onRefresh, onNavigate })
             <div class="report-row">
               <span class="cell-secondary">Notas Assinadas (concluídas)</span>
               <strong class="mono status-pill status-pill--ok">${notasAssinadas}</strong>
+            </div>
+            <div class="report-row">
+              <span class="cell-secondary">Notas em Contínuo (tempo indeterminado)</span>
+              <strong class="mono status-pill status-pill--info">${notasContinuas}</strong>
+            </div>
+            <div class="report-row">
+              <span class="cell-secondary">Notas com devolução registrada</span>
+              <strong class="mono">${notasComDevolucao}</strong>
             </div>
             <div class="report-row">
               <span class="cell-secondary">Notas com foto anexada</span>

@@ -47,6 +47,8 @@ import {
   listNotasSaida,
   criarNotaSaida,
   atualizarNotaSaida,
+  registrarDevolucaoNotaSaida,
+  atualizarStatusContinuoNota,
   apagarNotaSaida,
   estornarMovimentacao,
   uploadNotaFoto,
@@ -77,7 +79,7 @@ const state = {
   user: null,
   authTab: 'login', // 'login' | 'signup'
   route: 'saidas', // 'saidas' | 'estoque' | 'epi' | 'funcionarios' | 'relatorio' | 'configuracoes'
-  saidasSubTab: 'nao_assinadas', // 'nao_assinadas' | 'assinadas'
+  saidasSubTab: 'nao_assinadas', // 'nao_assinadas' | 'assinadas' | 'continuo'
   estoqueSubTab: 'materiais', // 'materiais' | 'entradas'
   epiSubTab: 'catalogo', // 'catalogo' | 'kits' | 'saidas' | 'gastos'
   sidenavExpanded: localStorage.getItem(SIDENAV_EXPANDED_KEY) === 'true',
@@ -97,6 +99,7 @@ const state = {
   saidas: [],
   saidasLegacyMode: false,
   assinaturaSupported: true,
+  devolucaoContinuoSupported: true,
   expandedNotaIds: new Set(),
   epis: [],
   epiEntradas: [],
@@ -290,6 +293,7 @@ async function loadAllData() {
     state.saidas = notasResult.notas || [];
     state.saidasLegacyMode = Boolean(notasResult.legacyMode);
     state.assinaturaSupported = notasResult.assinaturaSupported !== false;
+    state.devolucaoContinuoSupported = notasResult.devolucaoContinuoSupported !== false;
     state.profiles = profiles;
     state.epis = epiBundle.epis || [];
     state.epiEntradas = epiBundle.entradas || [];
@@ -844,13 +848,70 @@ function formatNotaNumero(numero) {
   return `#${String(numero || 0).padStart(4, '0')}`;
 }
 
-function buildNotaPreview(itens) {
+function getNotaReturnSummary(nota) {
+  const itens = Array.isArray(nota && nota.itens) ? nota.itens : [];
+  let totalSaida = 0;
+  let totalVolta = 0;
+  let missingItemsCount = 0;
+
+  itens.forEach((item) => {
+    const saida = Number(item.quantidade) || 0;
+    const volta = Math.min(saida, Math.max(0, Number(item.quantidade_devolvida) || 0));
+    totalSaida += saida;
+    totalVolta += volta;
+    if (volta < saida) missingItemsCount += 1;
+  });
+
+  const hasAnyReturn = totalVolta > 0 || Boolean(nota && nota.devolucao_registrada_em);
+  const isFullyReturned = itens.length > 0 && missingItemsCount === 0 && totalSaida > 0;
+  const isPartialReturn = hasAnyReturn && !isFullyReturned;
+
+  return {
+    totalSaida: Number(totalSaida.toFixed(2)),
+    totalVolta: Number(totalVolta.toFixed(2)),
+    totalFalta: Number(Math.max(0, totalSaida - totalVolta).toFixed(2)),
+    missingItemsCount,
+    hasAnyReturn,
+    isFullyReturned,
+    isPartialReturn,
+  };
+}
+
+function renderItemReturnStatusPill(item) {
+  const saida = Number(item.quantidade) || 0;
+  const volta = Math.min(saida, Math.max(0, Number(item.quantidade_devolvida) || 0));
+  const falta = Number(Math.max(0, saida - volta).toFixed(2));
+  const unit = (item.material && item.material.unidade) || 'un';
+
+  if (falta <= 0) {
+    return '<span class="status-pill status-pill--ok">Devolvido</span>';
+  }
+  if (volta > 0) {
+    return `<span class="status-pill status-pill--warning">Falta: ${escapeHtml(
+      formatNumber(falta)
+    )} ${escapeHtml(unit)}</span>`;
+  }
+  return `<span class="status-pill status-pill--danger">Falta voltar (${escapeHtml(
+    formatNumber(saida)
+  )} ${escapeHtml(unit)})</span>`;
+}
+
+function buildNotaPreview(notaOrItens) {
+  const isNota = notaOrItens && !Array.isArray(notaOrItens);
+  const itens = isNota ? notaOrItens.itens || [] : notaOrItens || [];
   if (!Array.isArray(itens) || itens.length === 0) return 'Sem itens';
+
+  const hasReturn = isNota && getNotaReturnSummary(notaOrItens).hasAnyReturn;
+
   const names = itens
     .slice(0, 2)
     .map((i) => {
       const mat = i.material || {};
       const qty = formatNumber(i.quantidade);
+      if (hasReturn) {
+        const volta = formatNumber(Number(i.quantidade_devolvida) || 0);
+        return `${mat.nome || 'Material'} (Saída: ${qty} / Volta: ${volta})`;
+      }
       return `${qty} ${mat.unidade || 'un'} ${mat.nome || 'Material'}`;
     })
     .join(', ');
@@ -861,9 +922,19 @@ function buildNotaPreview(itens) {
 function renderSaidasView(container) {
   const notas = state.saidas || [];
   const naoAssinadas = notas.filter((n) => !n.assinada);
-  const assinadas = notas.filter((n) => Boolean(n.assinada));
-  const activeTab = state.saidasSubTab === 'assinadas' ? 'assinadas' : 'nao_assinadas';
-  const baseList = activeTab === 'assinadas' ? assinadas : naoAssinadas;
+  const assinadas = notas.filter((n) => Boolean(n.assinada) && !n.continua);
+  const continuas = notas.filter((n) => Boolean(n.assinada) && Boolean(n.continua));
+
+  const validTabs = ['nao_assinadas', 'assinadas', 'continuo'];
+  const activeTab = validTabs.includes(state.saidasSubTab)
+    ? state.saidasSubTab
+    : 'nao_assinadas';
+  const baseList =
+    activeTab === 'assinadas'
+      ? assinadas
+      : activeTab === 'continuo'
+      ? continuas
+      : naoAssinadas;
 
   const query = state.filters.saidasSearch.trim().toLowerCase();
   const funcFilter = state.filters.saidasFuncionario;
@@ -874,7 +945,7 @@ function renderSaidasView(container) {
     const numStr = formatNotaNumero(nota.numero);
     const funcName = (nota.funcionario && nota.funcionario.nome) || '';
     const funcCargo = (nota.funcionario && nota.funcionario.cargo) || '';
-    const obs = nota.observacao || '';
+    const obs = `${nota.observacao || ''} ${nota.devolucao_observacao || ''}`;
     const itensText = (nota.itens || [])
       .map((i) => `${(i.material && i.material.codigo) || ''} ${(i.material && i.material.nome) || ''}`)
       .join(' ');
@@ -911,6 +982,15 @@ function renderSaidasView(container) {
           </div>
         </div>
       `
+          : !state.devolucaoContinuoSupported
+          ? `
+        <div class="demo-banner" style="border-radius: var(--radius-md); border: 1px solid var(--border);">
+          <div class="demo-banner__text">
+            <span class="demo-banner__dot"></span>
+            <span>Execute o SQL <code>supabase/migration_devolucao_continuo.sql</code> no Supabase para ativar Devoluções e a aba Contínuo.</span>
+          </div>
+        </div>
+      `
           : ''
       }
 
@@ -938,6 +1018,19 @@ function renderSaidasView(container) {
         >
           Notas Assinadas
           <span class="count-pill">${assinadas.length}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="tab-notas-continuo"
+          class="top-tab ${activeTab === 'continuo' ? 'top-tab--active' : ''}"
+          data-saidas-tab="continuo"
+          aria-selected="${activeTab === 'continuo'}"
+        >
+          Contínuo
+          <span class="count-pill ${
+            continuas.length > 0 ? 'count-pill--info' : ''
+          }">${continuas.length}</span>
         </button>
       </div>
 
@@ -973,16 +1066,22 @@ function renderSaidasView(container) {
           filtered.length === 0
             ? `
           <div class="empty-state">
-            <div class="empty-state__icon">${ICONS.receipt}</div>
+            <div class="empty-state__icon">${
+              activeTab === 'continuo' ? ICONS.repeat : ICONS.receipt
+            }</div>
             <h3>${
               activeTab === 'assinadas'
                 ? 'Nenhuma nota assinada encontrada'
+                : activeTab === 'continuo'
+                ? 'Nenhuma nota em uso contínuo'
                 : 'Nenhuma nota pendente de assinatura'
             }</h3>
             <p>${
               baseList.length === 0
                 ? activeTab === 'assinadas'
                   ? 'Quando uma nota for marcada como assinada, ela aparecerá aqui.'
+                  : activeTab === 'continuo'
+                  ? 'Clique em "Contínua" em uma nota assinada para movê-la para posse contínua (tempo indeterminado).'
                   : 'Todas as notas já foram assinadas ou ainda não há saídas registradas.'
                 : 'Tente ajustar os filtros de busca.'
             }</p>
@@ -996,6 +1095,7 @@ function renderSaidasView(container) {
                 const autor = nota.registrado_por_profile || {};
                 const itens = nota.itens || [];
                 const isExpanded = state.expandedNotaIds.has(nota.id);
+                const ret = getNotaReturnSummary(nota);
                 const itemCountLabel =
                   itens.length === 1 ? '1 item' : `${itens.length} itens`;
                 return `
@@ -1030,13 +1130,27 @@ function renderSaidasView(container) {
                               itemCountLabel
                             )}</span>
                             ${
+                              nota.continua
+                                ? `<span class="status-pill status-pill--info">Contínuo</span>`
+                                : ''
+                            }
+                            ${
+                              ret.isFullyReturned
+                                ? `<span class="status-pill status-pill--ok">Devolvido</span>`
+                                : ret.isPartialReturn
+                                ? `<span class="status-pill status-pill--warning">Parcial • Faltam ${
+                                    ret.missingItemsCount
+                                  } ${ret.missingItemsCount === 1 ? 'item' : 'itens'}</span>`
+                                : ''
+                            }
+                            ${
                               nota.foto_assinatura_url
                                 ? `<span class="status-pill status-pill--ok">Com foto</span>`
                                 : ''
                             }
                           </div>
                           <div class="nota-card__preview">${escapeHtml(
-                            buildNotaPreview(itens)
+                            buildNotaPreview(nota)
                           )}</div>
                         </div>
                       </button>
@@ -1057,6 +1171,36 @@ function renderSaidasView(container) {
                             >
                               <span class="btn__icon">${ICONS.checkCircle}</span>
                               <span>Assinar</span>
+                            </button>
+                          `
+                              : ''
+                          }
+                          ${
+                            nota.assinada && !nota.legacy
+                              ? `
+                            <button
+                              type="button"
+                              class="btn btn--xs btn--soft-success"
+                              data-devolver-nota="${escapeHtml(nota.id)}"
+                              title="Registrar devolução parcial ou total dos itens desta nota"
+                            >
+                              <span class="btn__icon">${ICONS.undo}</span>
+                              <span>Devolvido</span>
+                            </button>
+                          `
+                              : ''
+                          }
+                          ${
+                            nota.assinada && !nota.continua && !nota.legacy
+                              ? `
+                            <button
+                              type="button"
+                              class="btn btn--xs btn--soft-info"
+                              data-continua-nota="${escapeHtml(nota.id)}"
+                              title="Enviar esta nota para a aba Contínuo (tempo indeterminado)"
+                            >
+                              <span class="btn__icon">${ICONS.repeat}</span>
+                              <span>Contínua</span>
                             </button>
                           `
                               : ''
@@ -1100,7 +1244,7 @@ function renderSaidasView(container) {
                               type="button"
                               class="icon-btn icon-btn--danger"
                               data-delete-nota="${escapeHtml(nota.id)}"
-                              title="Apagar nota (Estornar itens ao estoque)"
+                              title="Apagar nota (Estornar itens pendentes ao estoque)"
                               aria-label="Apagar e estornar nota"
                             >
                               ${ICONS.trash}
@@ -1122,13 +1266,18 @@ function renderSaidasView(container) {
                                   <th>#</th>
                                   <th>Código</th>
                                   <th>Material</th>
-                                  <th class="text-right">Quantidade</th>
+                                  <th class="text-right">${
+                                    ret.hasAnyReturn ? 'Saída / Volta' : 'Quantidade'
+                                  }</th>
+                                  ${ret.hasAnyReturn ? '<th class="text-right">Situação</th>' : ''}
                                 </tr>
                               </thead>
                               <tbody>
                                 ${itens
                                   .map((item, idx) => {
                                     const mat = item.material || {};
+                                    const volta = Number(item.quantidade_devolvida) || 0;
+                                    const unit = mat.unidade || 'un';
                                     return `
                                       <tr>
                                         <td class="mono cell-secondary">${idx + 1}</td>
@@ -1139,10 +1288,27 @@ function renderSaidasView(container) {
                                           mat.nome || 'Material removido'
                                         )}</td>
                                         <td class="mono text-right text-nowrap">
-                                          <span class="qty-chip qty-chip--out">-${escapeHtml(
-                                            formatNumber(item.quantidade)
-                                          )} ${escapeHtml(mat.unidade || 'un')}</span>
+                                          ${
+                                            ret.hasAnyReturn
+                                              ? `<span class="saida-volta-badge">Saída: <strong>${escapeHtml(
+                                                  formatNumber(item.quantidade)
+                                                )}</strong> / Volta: <strong>${escapeHtml(
+                                                  formatNumber(volta)
+                                                )}</strong> <span class="unit-label">${escapeHtml(
+                                                  unit
+                                                )}</span></span>`
+                                              : `<span class="qty-chip qty-chip--out">-${escapeHtml(
+                                                  formatNumber(item.quantidade)
+                                                )} ${escapeHtml(unit)}</span>`
+                                          }
                                         </td>
+                                        ${
+                                          ret.hasAnyReturn
+                                            ? `<td class="text-right text-nowrap">${renderItemReturnStatusPill(
+                                                item
+                                              )}</td>`
+                                            : ''
+                                        }
                                       </tr>
                                     `;
                                   })
@@ -1169,6 +1335,13 @@ function renderSaidasView(container) {
                                 nota.observacao
                                   ? `<span><strong>Obs.:</strong> ${escapeHtml(
                                       nota.observacao
+                                    )}</span>`
+                                  : ''
+                              }
+                              ${
+                                nota.devolucao_observacao
+                                  ? `<span><strong>Obs. Devolução:</strong> ${escapeHtml(
+                                      nota.devolucao_observacao
                                     )}</span>`
                                   : ''
                               }
@@ -1246,6 +1419,20 @@ function renderSaidasView(container) {
     btn.addEventListener('click', () => {
       const nota = state.saidas.find((n) => n.id === btn.dataset.signNota);
       if (nota) openAssinarFotoModal(nota, { mode: 'sign' });
+    });
+  });
+
+  container.querySelectorAll('[data-devolver-nota]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nota = state.saidas.find((n) => n.id === btn.dataset.devolverNota);
+      if (nota) openDevolucaoNotaModal(nota);
+    });
+  });
+
+  container.querySelectorAll('[data-continua-nota]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nota = state.saidas.find((n) => n.id === btn.dataset.continuaNota);
+      if (nota) openConfirmarContinuaModal(nota, true);
     });
   });
 
@@ -2911,6 +3098,7 @@ function openNotaSaidaModal(nota) {
   const func = nota.funcionario || {};
   const autor = nota.registrado_por_profile || {};
   const itens = nota.itens || [];
+  const ret = getNotaReturnSummary(nota);
   const totalUnidades = itens.reduce((acc, i) => acc + (Number(i.quantidade) || 0), 0);
   const canDelete = hasPermission(state.user.cargo, 'reverseMovements');
 
@@ -2927,11 +3115,25 @@ function openNotaSaidaModal(nota) {
               formatNotaNumero(nota.numero)
             )}</div>
           </div>
-          <span class="status-pill ${
-            nota.assinada ? 'status-pill--ok' : 'status-pill--warning'
-          }">
-            ${nota.assinada ? 'Assinada' : 'Não Assinada'}
-          </span>
+          <div class="row-actions" style="flex-wrap: wrap; justify-content: flex-end;">
+            ${
+              nota.continua
+                ? '<span class="status-pill status-pill--info">Contínuo</span>'
+                : ''
+            }
+            ${
+              ret.isFullyReturned
+                ? '<span class="status-pill status-pill--ok">Devolvido</span>'
+                : ret.isPartialReturn
+                ? '<span class="status-pill status-pill--warning">Devolução Parcial</span>'
+                : ''
+            }
+            <span class="status-pill ${
+              nota.assinada ? 'status-pill--ok' : 'status-pill--warning'
+            }">
+              ${nota.assinada ? 'Assinada' : 'Não Assinada'}
+            </span>
+          </div>
         </div>
 
         <div class="receipt__meta-grid">
@@ -2956,6 +3158,20 @@ function openNotaSaidaModal(nota) {
                   )}</span>`
                 : ''
             }
+            ${
+              nota.continua && nota.continua_em
+                ? `<span class="cell-secondary">Em Contínuo desde: ${escapeHtml(
+                    formatDateTime(nota.continua_em)
+                  )}</span>`
+                : ''
+            }
+            ${
+              nota.devolucao_registrada_em
+                ? `<span class="cell-secondary">Última devolução: ${escapeHtml(
+                    formatDateTime(nota.devolucao_registrada_em)
+                  )}</span>`
+                : ''
+            }
           </div>
         </div>
 
@@ -2968,13 +3184,18 @@ function openNotaSaidaModal(nota) {
                 <th>#</th>
                 <th>Código</th>
                 <th>Descrição do Material</th>
-                <th class="text-right">Quantidade</th>
+                <th class="text-right">${
+                  ret.hasAnyReturn ? 'Saída / Volta' : 'Quantidade'
+                }</th>
+                ${ret.hasAnyReturn ? '<th class="text-right">Situação</th>' : ''}
               </tr>
             </thead>
             <tbody>
               ${itens
                 .map((item, idx) => {
                   const mat = item.material || {};
+                  const volta = Number(item.quantidade_devolvida) || 0;
+                  const unit = mat.unidade || 'un';
                   return `
                     <tr>
                       <td class="mono cell-secondary">${String(idx + 1).padStart(2, '0')}</td>
@@ -2983,9 +3204,25 @@ function openNotaSaidaModal(nota) {
                         mat.nome || 'Material removido'
                       )}</td>
                       <td class="mono text-right text-nowrap">
-                        <strong>${escapeHtml(formatNumber(item.quantidade))}</strong>
-                        <span class="unit-label">${escapeHtml(mat.unidade || 'un')}</span>
+                        ${
+                          ret.hasAnyReturn
+                            ? `Saída: <strong>${escapeHtml(
+                                formatNumber(item.quantidade)
+                              )}</strong> / Volta: <strong>${escapeHtml(
+                                formatNumber(volta)
+                              )}</strong> <span class="unit-label">${escapeHtml(unit)}</span>`
+                            : `<strong>${escapeHtml(
+                                formatNumber(item.quantidade)
+                              )}</strong> <span class="unit-label">${escapeHtml(unit)}</span>`
+                        }
                       </td>
+                      ${
+                        ret.hasAnyReturn
+                          ? `<td class="text-right text-nowrap">${renderItemReturnStatusPill(
+                              item
+                            )}</td>`
+                          : ''
+                      }
                     </tr>
                   `;
                 })
@@ -2998,9 +3235,18 @@ function openNotaSaidaModal(nota) {
 
         <div class="receipt__totals">
           <span>Total de itens diferentes: <strong class="mono">${itens.length}</strong></span>
-          <span>Soma das quantidades: <strong class="mono">${escapeHtml(
+          <span>Soma das saídas: <strong class="mono">${escapeHtml(
             formatNumber(totalUnidades)
           )}</strong></span>
+          ${
+            ret.hasAnyReturn
+              ? `<span>Devolvido: <strong class="mono">${escapeHtml(
+                  formatNumber(ret.totalVolta)
+                )}</strong> • Falta: <strong class="mono">${escapeHtml(
+                  formatNumber(ret.totalFalta)
+                )}</strong></span>`
+              : ''
+          }
         </div>
 
         ${
@@ -3009,6 +3255,17 @@ function openNotaSaidaModal(nota) {
           <div class="receipt__obs">
             <span class="receipt__meta-label">Destino / Observação</span>
             <p>${escapeHtml(nota.observacao)}</p>
+          </div>
+        `
+            : ''
+        }
+
+        ${
+          nota.devolucao_observacao
+            ? `
+          <div class="receipt__obs">
+            <span class="receipt__meta-label">Observação da Devolução</span>
+            <p>${escapeHtml(nota.devolucao_observacao)}</p>
           </div>
         `
             : ''
@@ -3029,15 +3286,35 @@ function openNotaSaidaModal(nota) {
       </div>
 
       <div class="modal__footer modal__footer--split">
-        <div class="row-actions">
-          <button
-            type="button"
-            class="btn ${nota.assinada ? 'btn--secondary' : 'btn--success'} btn--sm"
-            id="nota-modal-sign"
-          >
-            <span class="btn__icon">${ICONS.checkCircle}</span>
-            <span>${nota.assinada ? 'Marcar Não Assinada' : 'Marcar Assinada'}</span>
-          </button>
+        <div class="row-actions" style="flex-wrap: wrap;">
+          ${
+            nota.assinada && !nota.legacy
+              ? `
+            <button type="button" class="btn btn--success btn--sm" id="nota-modal-devolver">
+              <span class="btn__icon">${ICONS.undo}</span>
+              <span>Devolvido</span>
+            </button>
+            <button type="button" class="btn btn--secondary btn--sm" id="nota-modal-continua">
+              <span class="btn__icon">${ICONS.repeat}</span>
+              <span>${nota.continua ? 'Mover p/ Assinadas' : 'Contínua'}</span>
+            </button>
+          `
+              : ''
+          }
+          ${
+            !nota.continua
+              ? `
+            <button
+              type="button"
+              class="btn ${nota.assinada ? 'btn--secondary' : 'btn--success'} btn--sm"
+              id="nota-modal-sign"
+            >
+              <span class="btn__icon">${ICONS.checkCircle}</span>
+              <span>${nota.assinada ? 'Marcar Não Assinada' : 'Marcar Assinada'}</span>
+            </button>
+          `
+              : ''
+          }
           <button type="button" class="btn btn--secondary btn--sm" id="nota-modal-photo">
             <span class="btn__icon">${ICONS.camera}</span>
             <span>${nota.foto_assinatura_url ? 'Trocar Foto' : 'Foto'}</span>
@@ -3078,20 +3355,33 @@ function openNotaSaidaModal(nota) {
       modal.querySelector('#nota-modal-print').addEventListener('click', () => {
         window.print();
       });
-      modal.querySelector('#nota-modal-sign').addEventListener('click', async () => {
-        if (!nota.assinada) {
-          openAssinarFotoModal(nota, { mode: 'sign' });
-        } else {
-          try {
-            await atualizarAssinaturaNota(nota.id, { assinada: false }, 'saidas');
-            closeModal();
-            showToast(`Nota ${formatNotaNumero(nota.numero)} movida para Não Assinadas.`, 'info');
-            await refreshDataAndRender(true);
-          } catch (err) {
-            showToast(err.message || 'Erro ao atualizar status da nota.', 'error');
+      const devBtn = modal.querySelector('#nota-modal-devolver');
+      if (devBtn) {
+        devBtn.addEventListener('click', () => openDevolucaoNotaModal(nota));
+      }
+      const contBtn = modal.querySelector('#nota-modal-continua');
+      if (contBtn) {
+        contBtn.addEventListener('click', () =>
+          openConfirmarContinuaModal(nota, !nota.continua)
+        );
+      }
+      const signBtn = modal.querySelector('#nota-modal-sign');
+      if (signBtn) {
+        signBtn.addEventListener('click', async () => {
+          if (!nota.assinada) {
+            openAssinarFotoModal(nota, { mode: 'sign' });
+          } else {
+            try {
+              await atualizarAssinaturaNota(nota.id, { assinada: false }, 'saidas');
+              closeModal();
+              showToast(`Nota ${formatNotaNumero(nota.numero)} movida para Não Assinadas.`, 'info');
+              await refreshDataAndRender(true);
+            } catch (err) {
+              showToast(err.message || 'Erro ao atualizar status da nota.', 'error');
+            }
           }
-        }
-      });
+        });
+      }
       modal.querySelector('#nota-modal-photo').addEventListener('click', () => {
         openAssinarFotoModal(nota, { mode: 'photo' });
       });
@@ -3102,6 +3392,339 @@ function openNotaSaidaModal(nota) {
       if (delBtn) {
         delBtn.addEventListener('click', () => handleApagarNotaSaida(nota));
       }
+    },
+  });
+}
+
+function openDevolucaoNotaModal(nota) {
+  if (!nota || nota.legacy) return;
+  const func = nota.funcionario || {};
+  const itens = nota.itens || [];
+  if (itens.length === 0) {
+    showToast('Esta nota não possui itens para devolução.', 'warning');
+    return;
+  }
+
+  openModal({
+    title: `Devolução — Nota ${formatNotaNumero(nota.numero)}`,
+    subtitle: `${func.nome || 'Colaborador'}${
+      func.cargo ? ` (${func.cargo})` : ''
+    } • Informe a quantidade devolvida de cada item. O saldo volta automaticamente ao estoque.`,
+    size: 'lg',
+    bodyHtml: `
+      <form id="devolucao-form" class="form-stack">
+        <div class="devolucao-toolbar">
+          <span class="field__label">Itens da Nota (${itens.length})</span>
+          <div class="row-actions">
+            <button type="button" class="btn btn--xs btn--soft-success" id="btn-devolver-tudo">
+              Devolver Tudo
+            </button>
+            <button type="button" class="btn btn--xs btn--soft-neutral" id="btn-zerar-devolucao">
+              Zerar
+            </button>
+          </div>
+        </div>
+
+        <div class="devolucao-list" id="devolucao-items-list">
+          ${itens
+            .map((item, idx) => {
+              const mat = item.material || {};
+              const unit = mat.unidade || 'un';
+              const saida = Number(item.quantidade) || 0;
+              const prevVolta = Math.min(
+                saida,
+                Math.max(0, Number(item.quantidade_devolvida) || 0)
+              );
+              return `
+                <div
+                  class="devolucao-row"
+                  data-dev-item-id="${escapeHtml(item.id)}"
+                  data-dev-saida="${saida}"
+                  data-dev-prev="${prevVolta}"
+                  data-dev-unit="${escapeHtml(unit)}"
+                >
+                  <div class="devolucao-row__head">
+                    <div>
+                      <span class="mono cell-secondary">#${idx + 1}</span>
+                      <strong class="cell-primary">${escapeHtml(
+                        mat.nome || 'Material removido'
+                      )}</strong>
+                      ${
+                        mat.codigo
+                          ? `<span class="mono cell-secondary">(${escapeHtml(mat.codigo)})</span>`
+                          : ''
+                      }
+                    </div>
+                    <span class="qty-chip qty-chip--out mono">
+                      Saída: ${escapeHtml(formatNumber(saida))} ${escapeHtml(unit)}
+                    </span>
+                  </div>
+
+                  <div class="devolucao-row__controls">
+                    <div class="field" style="flex: 1; min-width: 150px;">
+                      <label class="field__label" for="dev-qty-${idx}">
+                        Quantidade Devolvida (${escapeHtml(unit)})
+                      </label>
+                      <input
+                        type="number"
+                        id="dev-qty-${idx}"
+                        class="input mono dev-qty-input"
+                        step="any"
+                        min="0"
+                        max="${saida}"
+                        value="${prevVolta}"
+                        required
+                      />
+                    </div>
+                    <div class="devolucao-row__status" data-dev-status></div>
+                  </div>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+
+        <div class="field">
+          <label for="devolucao-obs" class="field__label">Observação da Devolução (opcional)</label>
+          <textarea
+            id="devolucao-obs"
+            class="input textarea"
+            rows="2"
+            placeholder="Ex: 2 pás ficaram na frente de obra / fita isolante totalmente consumida..."
+          >${escapeHtml(nota.devolucao_observacao || '')}</textarea>
+        </div>
+
+        <div id="devolucao-feedback" class="form-feedback"></div>
+
+        <div class="modal__footer">
+          <button type="button" class="btn btn--secondary" id="devolucao-cancel">Cancelar</button>
+          <button type="submit" class="btn btn--success" id="devolucao-submit">
+            Salvar Devolução
+          </button>
+        </div>
+      </form>
+    `,
+    onMount(modal) {
+      modal.querySelector('#devolucao-cancel').addEventListener('click', () => closeModal());
+      const rows = Array.from(modal.querySelectorAll('.devolucao-row'));
+
+      const refreshStatuses = () => {
+        rows.forEach((row) => {
+          const saida = Number(row.dataset.devSaida) || 0;
+          const prev = Number(row.dataset.devPrev) || 0;
+          const unit = row.dataset.devUnit || 'un';
+          const input = row.querySelector('.dev-qty-input');
+          const statusEl = row.querySelector('[data-dev-status]');
+          const val = Number(input.value);
+
+          if (!Number.isFinite(val) || val < 0) {
+            statusEl.innerHTML =
+              '<span class="status-pill status-pill--danger">Valor inválido</span>';
+            return;
+          }
+          if (val > saida) {
+            statusEl.innerHTML = `<span class="status-pill status-pill--danger">Máximo: ${escapeHtml(
+              formatNumber(saida)
+            )} ${escapeHtml(unit)}</span>`;
+            return;
+          }
+
+          const falta = Number(Math.max(0, saida - val).toFixed(2));
+          const delta = Number((val - prev).toFixed(2));
+          const summary = `Saída: ${formatNumber(saida)} / Volta: ${formatNumber(val)}`;
+          const stockHint =
+            delta > 0
+              ? `<span class="devolucao-stock-delta">+${escapeHtml(
+                  formatNumber(delta)
+                )} ${escapeHtml(unit)} volta ao estoque</span>`
+              : delta < 0
+              ? `<span class="devolucao-stock-delta devolucao-stock-delta--neg">${escapeHtml(
+                  formatNumber(delta)
+                )} ${escapeHtml(unit)} do estoque</span>`
+              : '';
+
+          if (falta <= 0) {
+            statusEl.innerHTML = `
+              <span class="status-pill status-pill--ok">${escapeHtml(summary)} • Devolvido</span>
+              ${stockHint}
+            `;
+          } else if (val > 0) {
+            statusEl.innerHTML = `
+              <span class="status-pill status-pill--warning">${escapeHtml(
+                summary
+              )} • Falta: ${escapeHtml(formatNumber(falta))} ${escapeHtml(unit)}</span>
+              ${stockHint}
+            `;
+          } else {
+            statusEl.innerHTML = `
+              <span class="status-pill status-pill--muted">${escapeHtml(
+                summary
+              )} • Falta voltar</span>
+              ${stockHint}
+            `;
+          }
+        });
+      };
+
+      rows.forEach((row) => {
+        row.querySelector('.dev-qty-input').addEventListener('input', refreshStatuses);
+      });
+
+      modal.querySelector('#btn-devolver-tudo').addEventListener('click', () => {
+        rows.forEach((row) => {
+          row.querySelector('.dev-qty-input').value = row.dataset.devSaida;
+        });
+        refreshStatuses();
+      });
+
+      modal.querySelector('#btn-zerar-devolucao').addEventListener('click', () => {
+        rows.forEach((row) => {
+          row.querySelector('.dev-qty-input').value = '0';
+        });
+        refreshStatuses();
+      });
+
+      refreshStatuses();
+
+      modal.querySelector('#devolucao-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fb = modal.querySelector('#devolucao-feedback');
+        const submitBtn = modal.querySelector('#devolucao-submit');
+        fb.className = 'form-feedback';
+        fb.textContent = '';
+
+        const payloadItens = [];
+        for (const row of rows) {
+          const saida = Number(row.dataset.devSaida) || 0;
+          const val = Number(row.querySelector('.dev-qty-input').value);
+          if (!Number.isFinite(val) || val < 0 || val > saida) {
+            fb.className = 'form-feedback form-feedback--error';
+            fb.textContent = `Verifique as quantidades devolvidas: cada item deve estar entre 0 e a quantidade de saída (${formatNumber(
+              saida
+            )}).`;
+            return;
+          }
+          payloadItens.push({
+            item_id: row.dataset.devItemId,
+            quantidade_devolvida: val,
+          });
+        }
+
+        const observacao = modal.querySelector('#devolucao-obs').value;
+
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Salvando...';
+
+        try {
+          await registrarDevolucaoNotaSaida(nota.id, {
+            itens: payloadItens,
+            observacao,
+          });
+          state.expandedNotaIds.add(nota.id);
+          closeModal();
+          showToast(
+            `Devolução da Nota ${formatNotaNumero(nota.numero)} registrada e estoque atualizado!`,
+            'success'
+          );
+          await refreshDataAndRender(true);
+        } catch (err) {
+          fb.className = 'form-feedback form-feedback--error';
+          fb.textContent = err.message || 'Erro ao registrar devolução.';
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Salvar Devolução';
+        }
+      });
+    },
+  });
+}
+
+function openConfirmarContinuaModal(nota, moveToContinuo = true) {
+  if (!nota) return;
+  const func = nota.funcionario || {};
+  const itens = nota.itens || [];
+
+  openModal({
+    title: moveToContinuo
+      ? `Enviar Nota ${formatNotaNumero(nota.numero)} para Contínuo?`
+      : `Retornar Nota ${formatNotaNumero(nota.numero)} para Notas Assinadas?`,
+    subtitle: moveToContinuo
+      ? 'Use Contínuo quando os materiais/ferramentas ficarem com o colaborador por tempo indeterminado.'
+      : 'A nota sairá da aba Contínuo e voltará para a aba Notas Assinadas.',
+    size: 'sm',
+    bodyHtml: `
+      <p class="confirm-text">
+        ${
+          moveToContinuo
+            ? `Confirma enviar a <strong>Nota ${escapeHtml(
+                formatNotaNumero(nota.numero)
+              )}</strong> de <strong>${escapeHtml(
+                func.nome || 'Colaborador'
+              )}</strong> (${itens.length} ${
+                itens.length === 1 ? 'item' : 'itens'
+              }) para a aba <strong>Contínuo</strong>?`
+            : `Deseja mover a <strong>Nota ${escapeHtml(
+                formatNotaNumero(nota.numero)
+              )}</strong> de volta para <strong>Notas Assinadas</strong>?`
+        }
+      </p>
+      ${
+        moveToContinuo && itens.length > 0
+          ? `
+        <ul class="kit-card__items" style="margin-bottom: 14px;">
+          ${itens
+            .map((i) => {
+              const mat = i.material || {};
+              return `
+                <li>
+                  <span class="cell-primary">${escapeHtml(mat.nome || 'Material')}</span>
+                  <span class="mono cell-secondary">${escapeHtml(
+                    formatNumber(i.quantidade)
+                  )} ${escapeHtml(mat.unidade || 'un')}</span>
+                </li>
+              `;
+            })
+            .join('')}
+        </ul>
+      `
+          : ''
+      }
+      <div id="continua-fb" class="form-feedback"></div>
+      <div class="modal__footer">
+        <button type="button" class="btn btn--secondary" id="continua-cancel">Cancelar</button>
+        <button type="button" class="btn btn--primary" id="continua-confirm">
+          ${moveToContinuo ? 'Sim, Enviar p/ Contínuo' : 'Sim, Mover p/ Assinadas'}
+        </button>
+      </div>
+    `,
+    onMount(modal) {
+      modal.querySelector('#continua-cancel').addEventListener('click', () => closeModal());
+      modal.querySelector('#continua-confirm').addEventListener('click', async () => {
+        const btn = modal.querySelector('#continua-confirm');
+        const fb = modal.querySelector('#continua-fb');
+        fb.className = 'form-feedback';
+        fb.textContent = '';
+        btn.disabled = true;
+        btn.textContent = 'Salvando...';
+        try {
+          await atualizarStatusContinuoNota(nota.id, moveToContinuo);
+          state.saidasSubTab = moveToContinuo ? 'continuo' : 'assinadas';
+          closeModal();
+          showToast(
+            moveToContinuo
+              ? `Nota ${formatNotaNumero(nota.numero)} enviada para a aba Contínuo!`
+              : `Nota ${formatNotaNumero(nota.numero)} movida para Notas Assinadas.`,
+            'success'
+          );
+          await refreshDataAndRender(true);
+        } catch (err) {
+          fb.className = 'form-feedback form-feedback--error';
+          fb.textContent = err.message || 'Erro ao atualizar status da nota.';
+          btn.disabled = false;
+          btn.textContent = moveToContinuo
+            ? 'Sim, Enviar p/ Contínuo'
+            : 'Sim, Mover p/ Assinadas';
+        }
+      });
     },
   });
 }
