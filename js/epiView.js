@@ -1037,18 +1037,30 @@ function renderGastosMarkup(state) {
       total,
       date: ent.data_entrada || ent.created_at || '',
       createdAt: ent.created_at || ent.data_entrada || '',
+      isInitial:
+        String(ent.fornecedor || '').toLowerCase() === 'estoque inicial' ||
+        String(ent.observacao || '').toLowerCase().includes('saldo inicial'),
     });
   });
 
+  // Compara por minuto da data_entrada (precisão do datetime-local) e desempata por created_at real
+  const toMinuteBucket = (iso) => {
+    const ms = new Date(iso).getTime();
+    return Number.isFinite(ms) ? Math.floor(ms / 60000) : 0;
+  };
+  const compareChrono = (a, b) => {
+    const minDiff = toMinuteBucket(a.date) - toMinuteBucket(b.date);
+    if (minDiff !== 0) return minDiff;
+    if (a.isInitial !== b.isInitial) return a.isInitial ? -1 : 1;
+    const cA = new Date(a.createdAt).getTime() || 0;
+    const cB = new Date(b.createdAt).getTime() || 0;
+    if (cA !== cB) return cA - cB;
+    return (new Date(a.date).getTime() || 0) - (new Date(b.date).getTime() || 0);
+  };
+
   // Constrói segmentos cronológicos de preço (Azul = preço inicial; cada alteração inicia nova cor após a anterior)
   byEpi.forEach((bucket) => {
-    const chrono = [...bucket.entries]
-      .filter((e) => e.total > 0)
-      .sort(
-        (a, b) =>
-          new Date(a.date) - new Date(b.date) ||
-          new Date(a.createdAt) - new Date(b.createdAt)
-      );
+    const chrono = [...bucket.entries].filter((e) => e.total > 0).sort(compareChrono);
 
     let runningTotal = 0;
     chrono.forEach((entry) => {
@@ -1561,6 +1573,7 @@ function openEntradaEpiModal(preselectedEpiId, ctx) {
     preselectedObj && Number(preselectedObj.valor_unitario) > 0
       ? Number(preselectedObj.valor_unitario).toFixed(2)
       : '';
+  const defaultDateInput = toLocalDateTimeInput();
 
   openModal({
     title: 'Registrar Entrada de EPI',
@@ -1598,7 +1611,7 @@ function openEntradaEpiModal(preselectedEpiId, ctx) {
           </div>
           <div class="field">
             <label for="epi-ent-data" class="field__label">Data / Hora</label>
-            <input type="datetime-local" id="epi-ent-data" class="input" value="${toLocalDateTimeInput()}" required />
+            <input type="datetime-local" id="epi-ent-data" class="input" value="${defaultDateInput}" required />
           </div>
         </div>
 
@@ -1730,13 +1743,17 @@ function openEntradaEpiModal(preselectedEpiId, ctx) {
                 )
               : [];
 
+          const rawDateVal = modal.querySelector('#epi-ent-data').value;
+          const resolvedDataEntrada =
+            rawDateVal === defaultDateInput ? new Date().toISOString() : rawDateVal;
+
           await registrarEntradaEpi({
             epi_id: epiId,
             quantidade: Number(qtyInput.value),
             valor_unitario: Number(valorInput.value) || 0,
             fornecedor: modal.querySelector('#epi-ent-forn').value,
             observacao: modal.querySelector('#epi-ent-obs').value,
-            data_entrada: modal.querySelector('#epi-ent-data').value,
+            data_entrada: resolvedDataEntrada,
             fotos_urls: fotosUrls,
           });
           selectedFiles.forEach((s) => URL.revokeObjectURL(s.previewUrl));
