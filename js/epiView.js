@@ -172,6 +172,7 @@ export function renderEpiView(container, ctx) {
 
   container.querySelectorAll('[data-epi-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      hideChartTooltip();
       state.epiSubTab = btn.dataset.epiTab;
       renderEpiView(container, ctx);
     });
@@ -289,6 +290,8 @@ export function renderEpiView(container, ctx) {
         }
       });
     });
+
+    bindGastosChartTooltips(container);
   } else {
     document
       .getElementById('btn-nova-saida-epi')
@@ -809,14 +812,177 @@ function renderEpiSaidasMarkup(state) {
 }
 
 // ============================================================================
-// TAB 4: GASTOS COM EPIS (GRÁFICO ACUMULADO HISTÓRICO + HISTÓRICO DE COMPRAS)
+// TAB 4: GASTOS COM EPIS (GRÁFICO MULTI-COR POR FAIXA DE PREÇO + HISTÓRICO)
 // ============================================================================
+
+const PRICE_SEGMENT_COLORS = [
+  '#2563EB', // 1º preço: Azul
+  '#059669', // 2º preço: Verde esmeralda
+  '#D97706', // 3º preço: Âmbar
+  '#DC2626', // 4º preço: Coral / Vermelho
+  '#0891B2', // 5º preço: Ciano
+  '#4F46E5', // 6º preço: Índigo
+];
+
+function getPriceSegmentColor(index) {
+  return PRICE_SEGMENT_COLORS[index % PRICE_SEGMENT_COLORS.length];
+}
+
+function getOrCreateChartTooltip() {
+  let el = document.getElementById('sms-chart-tooltip');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'sms-chart-tooltip';
+    el.className = 'chart-tooltip';
+    el.setAttribute('role', 'tooltip');
+    el.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(el);
+  }
+  return el;
+}
+
+function hideChartTooltip() {
+  const el = document.getElementById('sms-chart-tooltip');
+  if (el) {
+    el.classList.remove('chart-tooltip--visible');
+    el.setAttribute('aria-hidden', 'true');
+  }
+}
+
+let activeTooltipScrollCleanup = null;
+
+function bindGastosChartTooltips(container) {
+  hideChartTooltip();
+  if (activeTooltipScrollCleanup) {
+    activeTooltipScrollCleanup();
+    activeTooltipScrollCleanup = null;
+  }
+
+  const tooltip = getOrCreateChartTooltip();
+  const triggers = container.querySelectorAll('[data-chart-segment]');
+  if (triggers.length === 0) return;
+
+  const positionTooltip = (anchorX, anchorY) => {
+    const pad = 12;
+    const rect = tooltip.getBoundingClientRect();
+    let left = anchorX - rect.width / 2;
+    let top = anchorY - rect.height - 12;
+
+    if (left < pad) left = pad;
+    if (left + rect.width > window.innerWidth - pad) {
+      left = Math.max(pad, window.innerWidth - rect.width - pad);
+    }
+    if (top < pad) {
+      top = anchorY + 18;
+    }
+    if (top + rect.height > window.innerHeight - pad) {
+      top = Math.max(pad, window.innerHeight - rect.height - pad);
+    }
+
+    tooltip.style.left = `${Math.round(left)}px`;
+    tooltip.style.top = `${Math.round(top)}px`;
+  };
+
+  const showForTarget = (target, clientX, clientY) => {
+    const nome = target.dataset.segNome || 'EPI';
+    const preco = target.dataset.segPreco || 'R$ 0,00';
+    const qtd = target.dataset.segQtd || '0';
+    const totalAteAqui = target.dataset.segTotalAcumulado || 'R$ 0,00';
+    const gastoFaixa = target.dataset.segGastoFaixa || '';
+    const cor = target.dataset.segCor || PRICE_SEGMENT_COLORS[0];
+    const faixaNum = Number(target.dataset.segFaixaNum) || 1;
+    const isMulti = target.dataset.segIsMulti === '1';
+
+    tooltip.innerHTML = `
+      <div class="chart-tooltip__head">
+        <span class="chart-tooltip__dot" style="background: ${escapeHtml(cor)};"></span>
+        <strong class="chart-tooltip__title">${escapeHtml(nome)}</strong>
+        ${
+          isMulti
+            ? `<span class="chart-tooltip__step mono">${faixaNum}º preço</span>`
+            : ''
+        }
+      </div>
+      <div class="chart-tooltip__rows">
+        <div class="chart-tooltip__row">
+          <span>Preço:</span>
+          <strong class="mono">${escapeHtml(preco)}</strong>
+        </div>
+        <div class="chart-tooltip__row">
+          <span>Quantidade:</span>
+          <strong class="mono">${escapeHtml(qtd)}</strong>
+        </div>
+        <div class="chart-tooltip__row chart-tooltip__row--total">
+          <span>Valor Total Gasto:</span>
+          <strong class="mono">${escapeHtml(totalAteAqui)}</strong>
+        </div>
+      </div>
+      ${
+        faixaNum > 1 && gastoFaixa
+          ? `<div class="chart-tooltip__foot">Nesta faixa de preço: <strong class="mono">${escapeHtml(
+              gastoFaixa
+            )}</strong></div>`
+          : ''
+      }
+    `;
+
+    tooltip.classList.add('chart-tooltip--visible');
+    tooltip.setAttribute('aria-hidden', 'false');
+
+    if (typeof clientX === 'number' && typeof clientY === 'number') {
+      positionTooltip(clientX, clientY);
+    } else {
+      const r = target.getBoundingClientRect();
+      positionTooltip(r.left + r.width / 2, r.top);
+    }
+  };
+
+  triggers.forEach((el) => {
+    el.addEventListener('mouseenter', (e) => {
+      showForTarget(el, e.clientX, e.clientY);
+    });
+    el.addEventListener('mousemove', (e) => {
+      if (tooltip.classList.contains('chart-tooltip--visible')) {
+        positionTooltip(e.clientX, e.clientY);
+      }
+    });
+    el.addEventListener('mouseleave', () => {
+      hideChartTooltip();
+    });
+    el.addEventListener('focus', () => {
+      showForTarget(el);
+    });
+    el.addEventListener('blur', () => {
+      hideChartTooltip();
+    });
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      showForTarget(el);
+    });
+  });
+
+  const handleOutside = (e) => {
+    if (!e.target.closest || !e.target.closest('[data-chart-segment]')) {
+      hideChartTooltip();
+    }
+  };
+  const handleScroll = () => hideChartTooltip();
+
+  document.addEventListener('click', handleOutside);
+  window.addEventListener('scroll', handleScroll, true);
+
+  activeTooltipScrollCleanup = () => {
+    document.removeEventListener('click', handleOutside);
+    window.removeEventListener('scroll', handleScroll, true);
+    hideChartTooltip();
+  };
+}
 
 function renderGastosMarkup(state) {
   const epis = state.epis || [];
   const entradas = state.epiEntradas || [];
 
-  // Soma o valor_total histórico de cada compra (respeita alterações de preço entre compras)
+  // Agrupa entradas por EPI em ordem cronológica para separar cada mudança de preço em um segmento colorido
   const byEpi = new Map();
   epis.forEach((e) => {
     byEpi.set(e.id, {
@@ -829,6 +995,8 @@ function renderGastosMarkup(state) {
       totalQtd: 0,
       comprasCount: 0,
       precos: new Set(),
+      entries: [],
+      segments: [],
     });
   });
 
@@ -853,6 +1021,8 @@ function renderGastosMarkup(state) {
         totalQtd: 0,
         comprasCount: 0,
         precos: new Set(),
+        entries: [],
+        segments: [],
       };
       byEpi.set(ent.epi_id, bucket);
     }
@@ -861,6 +1031,53 @@ function renderGastosMarkup(state) {
     bucket.totalQtd = Number((bucket.totalQtd + qty).toFixed(2));
     bucket.comprasCount += 1;
     if (unit > 0) bucket.precos.add(unit.toFixed(2));
+    bucket.entries.push({
+      qty,
+      unit,
+      total,
+      date: ent.data_entrada || ent.created_at || '',
+      createdAt: ent.created_at || ent.data_entrada || '',
+    });
+  });
+
+  // Constrói segmentos cronológicos de preço (Azul = preço inicial; cada alteração inicia nova cor após a anterior)
+  byEpi.forEach((bucket) => {
+    const chrono = [...bucket.entries]
+      .filter((e) => e.total > 0)
+      .sort(
+        (a, b) =>
+          new Date(a.date) - new Date(b.date) ||
+          new Date(a.createdAt) - new Date(b.createdAt)
+      );
+
+    let runningTotal = 0;
+    chrono.forEach((entry) => {
+      const unitKey = entry.unit.toFixed(2);
+      const lastSeg = bucket.segments[bucket.segments.length - 1];
+      runningTotal = Number((runningTotal + entry.total).toFixed(2));
+
+      if (lastSeg && lastSeg.unitKey === unitKey) {
+        lastSeg.qty = Number((lastSeg.qty + entry.qty).toFixed(2));
+        lastSeg.segmentTotal = Number((lastSeg.segmentTotal + entry.total).toFixed(2));
+        lastSeg.cumulativeTotal = runningTotal;
+        lastSeg.compras += 1;
+        lastSeg.lastDate = entry.date;
+      } else {
+        const idx = bucket.segments.length;
+        bucket.segments.push({
+          index: idx,
+          unitKey,
+          unitPrice: entry.unit,
+          qty: entry.qty,
+          segmentTotal: entry.total,
+          cumulativeTotal: runningTotal,
+          compras: 1,
+          color: getPriceSegmentColor(idx),
+          firstDate: entry.date,
+          lastDate: entry.date,
+        });
+      }
+    });
   });
 
   const rows = Array.from(byEpi.values()).sort(
@@ -906,7 +1123,7 @@ function renderGastosMarkup(state) {
     <div class="panel panel--padded">
       <div class="section-head">
         <h2>Investimento Acumulado por EPI</h2>
-        <p>Cada compra preserva o valor unitário da data de entrada (soma real de todas as compras, mesmo quando o preço muda).</p>
+        <p>Cada mudança de preço adiciona uma nova cor na barra. Passe o mouse (ou toque) sobre cada cor para ver preço, quantidade e total gasto até aquele momento.</p>
       </div>
 
       ${
@@ -922,19 +1139,21 @@ function renderGastosMarkup(state) {
         <div class="chart-list" role="list" aria-label="Gráfico de gastos por EPI">
           ${rows
             .map((r) => {
-              const pct = maxGasto > 0 ? Math.max((r.totalGasto / maxGasto) * 100, r.totalGasto > 0 ? 4 : 0) : 0;
+              const displayName = `${r.nome}${r.tamanho ? ` (${r.tamanho})` : ''}`;
               const share =
-                totalInvestido > 0 ? ((r.totalGasto / totalInvestido) * 100).toFixed(1) : '0.0';
+                totalInvestido > 0
+                  ? ((r.totalGasto / totalInvestido) * 100).toFixed(1)
+                  : '0.0';
+              const hasSegments = r.segments.length > 0 && maxGasto > 0;
+              const isMultiPrice = r.segments.length > 1;
               return `
                 <div class="chart-row" role="listitem">
                   <div class="chart-row__head">
                     <div class="chart-row__name">
-                      <span class="cell-primary">${escapeHtml(r.nome)}${
-                r.tamanho ? ` (${escapeHtml(r.tamanho)})` : ''
-              }</span>
+                      <span class="cell-primary">${escapeHtml(displayName)}</span>
                       ${
-                        r.precos.size > 1
-                          ? `<span class="tag">${r.precos.size} preços</span>`
+                        isMultiPrice
+                          ? `<span class="tag">${r.segments.length} faixas de preço</span>`
                           : ''
                       }
                     </div>
@@ -942,9 +1161,91 @@ function renderGastosMarkup(state) {
                       formatCurrency(r.totalGasto)
                     )}</strong>
                   </div>
-                  <div class="chart-bar-track" aria-hidden="true">
-                    <div class="chart-bar-fill" style="width: ${pct.toFixed(1)}%"></div>
+
+                  <div class="chart-bar-track chart-bar-track--segmented">
+                    ${
+                      hasSegments
+                        ? r.segments
+                            .map((seg, idx) => {
+                              const rawPct = (seg.segmentTotal / maxGasto) * 100;
+                              const widthPct = Math.max(rawPct, 2.2);
+                              const qtdLabel = `${formatNumber(seg.qty)} ${r.unidade}`;
+                              return `
+                                <button
+                                  type="button"
+                                  class="chart-segment"
+                                  style="width: ${widthPct.toFixed(2)}%; background: ${escapeHtml(
+                                seg.color
+                              )};"
+                                  data-chart-segment="1"
+                                  data-seg-nome="${escapeHtml(displayName)}"
+                                  data-seg-preco="${escapeHtml(formatCurrency(seg.unitPrice))}"
+                                  data-seg-qtd="${escapeHtml(qtdLabel)}"
+                                  data-seg-total-acumulado="${escapeHtml(
+                                    formatCurrency(seg.cumulativeTotal)
+                                  )}"
+                                  data-seg-gasto-faixa="${escapeHtml(
+                                    formatCurrency(seg.segmentTotal)
+                                  )}"
+                                  data-seg-cor="${escapeHtml(seg.color)}"
+                                  data-seg-faixa-num="${idx + 1}"
+                                  data-seg-is-multi="${isMultiPrice ? '1' : '0'}"
+                                  aria-label="${escapeHtml(
+                                    `${displayName} — Preço: ${formatCurrency(
+                                      seg.unitPrice
+                                    )}, Quantidade: ${qtdLabel}, Valor Total Gasto: ${formatCurrency(
+                                      seg.cumulativeTotal
+                                    )}`
+                                  )}"
+                                ></button>
+                              `;
+                            })
+                            .join('')
+                        : ''
+                    }
                   </div>
+
+                  ${
+                    r.segments.length > 0
+                      ? `
+                    <div class="chart-legend">
+                      ${r.segments
+                        .map((seg, idx) => {
+                          const qtdLabel = `${formatNumber(seg.qty)} ${r.unidade}`;
+                          return `
+                            <button
+                              type="button"
+                              class="chart-legend__item"
+                              data-chart-segment="1"
+                              data-seg-nome="${escapeHtml(displayName)}"
+                              data-seg-preco="${escapeHtml(formatCurrency(seg.unitPrice))}"
+                              data-seg-qtd="${escapeHtml(qtdLabel)}"
+                              data-seg-total-acumulado="${escapeHtml(
+                                formatCurrency(seg.cumulativeTotal)
+                              )}"
+                              data-seg-gasto-faixa="${escapeHtml(
+                                formatCurrency(seg.segmentTotal)
+                              )}"
+                              data-seg-cor="${escapeHtml(seg.color)}"
+                              data-seg-faixa-num="${idx + 1}"
+                              data-seg-is-multi="${isMultiPrice ? '1' : '0'}"
+                            >
+                              <span class="chart-legend__dot" style="background: ${escapeHtml(
+                                seg.color
+                              )};"></span>
+                              <span class="mono">${escapeHtml(
+                                formatCurrency(seg.unitPrice)
+                              )}</span>
+                              <span class="cell-secondary">(${escapeHtml(qtdLabel)})</span>
+                            </button>
+                          `;
+                        })
+                        .join('')}
+                    </div>
+                  `
+                      : ''
+                  }
+
                   <div class="chart-row__meta">
                     <span>${escapeHtml(formatNumber(r.totalQtd))} ${escapeHtml(
                 r.unidade
