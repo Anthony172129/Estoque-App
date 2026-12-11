@@ -56,7 +56,7 @@ import {
   atualizarAssinaturaNota,
   listEpiBundle,
 } from './dataService.js';
-import { renderEpiView } from './epiView.js';
+import { renderEpiView, handleEpiShortcut } from './epiView.js';
 import { renderRelatorioView } from './relatorioView.js';
 import {
   escapeHtml,
@@ -69,8 +69,11 @@ import {
   showToast,
   openModal,
   closeModal,
+  isModalOpen,
   bindDoubleClickEdit,
   openPhotosLightboxModal,
+  bindSwipeTabs,
+  applyTabSlideAnimation,
 } from './ui.js';
 
 const SIDENAV_EXPANDED_KEY = 'estoque_app_sidenav_expanded';
@@ -210,9 +213,48 @@ function navigateTo(route) {
   renderApp();
 }
 
+function initKeyboardShortcuts() {
+  document.addEventListener('keydown', (e) => {
+    if (!state.user) return;
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.key !== 'F2' && e.key !== 'F3') return;
+
+    e.preventDefault();
+
+    if (isModalOpen()) {
+      closeModal();
+      return;
+    }
+
+    switch (state.route) {
+      case 'saidas':
+        if (e.key === 'F2') openMovimentacaoModal('saida');
+        break;
+      case 'estoque':
+        if (e.key === 'F2') openMaterialModal();
+        else if (e.key === 'F3') openMovimentacaoModal('entrada');
+        break;
+      case 'funcionarios':
+        if (e.key === 'F2') openFuncionarioModal();
+        break;
+      case 'epi':
+        if (hasPermission(state.user.cargo, 'accessEpi')) {
+          handleEpiShortcut(e.key, {
+            state,
+            onRefresh: (silent = false) => refreshDataAndRender(silent),
+          });
+        }
+        break;
+      default:
+        break;
+    }
+  });
+}
+
 async function bootstrap() {
   initTheme();
   initPwaSupport();
+  initKeyboardShortcuts();
   onThemeChange(() => {
     if (state.user && state.route === 'configuracoes') {
       renderMainView();
@@ -919,7 +961,7 @@ function buildNotaPreview(notaOrItens) {
   return extra > 0 ? `${names} +${extra}` : names;
 }
 
-function renderSaidasView(container) {
+function renderSaidasView(container, slideDirection = null) {
   const notas = state.saidas || [];
   const naoAssinadas = notas.filter((n) => !n.assinada);
   const assinadas = notas.filter((n) => Boolean(n.assinada) && !n.continua);
@@ -960,16 +1002,6 @@ function renderSaidasView(container) {
     <section class="page">
       <div class="page-header page-header--stacked">
         <h1 class="page-title">Saídas</h1>
-        <div class="page-actions">
-          <button type="button" class="btn btn--primary" id="btn-nova-saida">
-            <span class="btn__icon">${ICONS.plus}</span>
-            <span>Registrar Saída</span>
-          </button>
-          <button type="button" class="btn btn--secondary" id="btn-refresh-saidas" title="Atualizar lista">
-            <span class="btn__icon">${ICONS.refresh}</span>
-            <span>Atualizar</span>
-          </button>
-        </div>
       </div>
 
       ${
@@ -1034,7 +1066,19 @@ function renderSaidasView(container) {
         </button>
       </div>
 
-      <div class="panel">
+      <div class="panel" id="saidas-panel-body">
+        <div class="panel-actions-bar">
+          <button type="button" class="btn btn--primary" id="btn-nova-saida">
+            <span class="btn__icon">${ICONS.plus}</span>
+            <span>Registrar Saída</span>
+            <kbd class="kbd-hint hide-sm">F2</kbd>
+          </button>
+          <button type="button" class="btn btn--secondary" id="btn-refresh-saidas" title="Atualizar lista">
+            <span class="btn__icon">${ICONS.refresh}</span>
+            <span>Atualizar</span>
+          </button>
+        </div>
+
         <div class="toolbar">
           <div class="search-box">
             <span class="search-box__icon">${ICONS.search}</span>
@@ -1368,6 +1412,23 @@ function renderSaidasView(container) {
     </section>
   `;
 
+  const saidasPanel = document.getElementById('saidas-panel-body');
+  if (slideDirection) {
+    applyTabSlideAnimation(saidasPanel, slideDirection);
+    const activeTabBtn = container.querySelector('.top-tab--active');
+    if (activeTabBtn && typeof activeTabBtn.scrollIntoView === 'function') {
+      activeTabBtn.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+    }
+  }
+  bindSwipeTabs(saidasPanel, {
+    tabs: validTabs,
+    currentTab: activeTab,
+    onChangeTab: (nextTab, dir) => {
+      state.saidasSubTab = nextTab;
+      renderSaidasView(container, dir);
+    },
+  });
+
   document
     .getElementById('btn-refresh-saidas')
     .addEventListener('click', () => refreshDataAndRender());
@@ -1377,8 +1438,13 @@ function renderSaidasView(container) {
 
   container.querySelectorAll('[data-saidas-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.saidasSubTab = btn.dataset.saidasTab;
-      renderSaidasView(container);
+      const nextTab = btn.dataset.saidasTab;
+      if (nextTab === activeTab) return;
+      const oldIdx = validTabs.indexOf(activeTab);
+      const newIdx = validTabs.indexOf(nextTab);
+      const dir = newIdx > oldIdx ? 'left' : 'right';
+      state.saidasSubTab = nextTab;
+      renderSaidasView(container, dir);
     });
   });
 
@@ -1482,8 +1548,12 @@ function renderSaidasView(container) {
 // VIEW 2: ESTOQUE E ENTRADAS
 // ============================================================================
 
-function renderEstoqueView(container) {
-  const isMateriaisTab = state.estoqueSubTab === 'materiais';
+function renderEstoqueView(container, slideDirection = null) {
+  const estoqueTabs = ['materiais', 'entradas'];
+  const activeEstoqueTab = estoqueTabs.includes(state.estoqueSubTab)
+    ? state.estoqueSubTab
+    : 'materiais';
+  const isMateriaisTab = activeEstoqueTab === 'materiais';
   const entradas = state.movimentacoes.filter((m) => m.tipo === 'entrada');
 
   const totalItens = state.materiais.length;
@@ -1535,10 +1605,12 @@ function renderEstoqueView(container) {
           <button type="button" class="btn btn--secondary" id="btn-novo-material">
             <span class="btn__icon">${ICONS.plus}</span>
             <span>Novo Material</span>
+            <kbd class="kbd-hint hide-sm">F2</kbd>
           </button>
           <button type="button" class="btn btn--success" id="btn-nova-entrada">
             <span class="btn__icon">${ICONS.arrowDownLeft}</span>
             <span>Registrar Entrada</span>
+            <kbd class="kbd-hint hide-sm">F3</kbd>
           </button>
         </div>
         ${
@@ -1550,6 +1622,19 @@ function renderEstoqueView(container) {
     </section>
   `;
 
+  const estoquePanel = document.getElementById('estoque-panel-body');
+  if (slideDirection) {
+    applyTabSlideAnimation(estoquePanel, slideDirection);
+  }
+  bindSwipeTabs(estoquePanel, {
+    tabs: estoqueTabs,
+    currentTab: activeEstoqueTab,
+    onChangeTab: (nextTab, dir) => {
+      state.estoqueSubTab = nextTab;
+      renderEstoqueView(container, dir);
+    },
+  });
+
   document
     .getElementById('btn-novo-material')
     .addEventListener('click', () => openMaterialModal());
@@ -1558,12 +1643,14 @@ function renderEstoqueView(container) {
     .addEventListener('click', () => openMovimentacaoModal('entrada'));
 
   document.getElementById('subtab-materiais').addEventListener('click', () => {
+    if (activeEstoqueTab === 'materiais') return;
     state.estoqueSubTab = 'materiais';
-    renderEstoqueView(container);
+    renderEstoqueView(container, 'right');
   });
   document.getElementById('subtab-entradas').addEventListener('click', () => {
+    if (activeEstoqueTab === 'entradas') return;
     state.estoqueSubTab = 'entradas';
-    renderEstoqueView(container);
+    renderEstoqueView(container, 'left');
   });
 
   if (isMateriaisTab) {
@@ -1950,15 +2037,17 @@ function renderFuncionariosView(container) {
     <section class="page">
       <div class="page-header page-header--stacked">
         <h1 class="page-title">Colaboradores</h1>
-        <div class="page-actions">
-          <button type="button" class="btn btn--primary" id="btn-novo-funcionario">
-            <span class="btn__icon">${ICONS.plus}</span>
-            <span>Novo Colaborador</span>
-          </button>
-        </div>
       </div>
 
       <div class="panel">
+        <div class="panel-actions-bar">
+          <button type="button" class="btn btn--primary" id="btn-novo-funcionario">
+            <span class="btn__icon">${ICONS.plus}</span>
+            <span>Novo Colaborador</span>
+            <kbd class="kbd-hint hide-sm">F2</kbd>
+          </button>
+        </div>
+
         <div class="toolbar">
           <div class="search-box">
             <span class="search-box__icon">${ICONS.search}</span>
@@ -3707,7 +3796,6 @@ function openConfirmarContinuaModal(nota, moveToContinuo = true) {
         btn.textContent = 'Salvando...';
         try {
           await atualizarStatusContinuoNota(nota.id, moveToContinuo);
-          state.saidasSubTab = moveToContinuo ? 'continuo' : 'assinadas';
           closeModal();
           showToast(
             moveToContinuo

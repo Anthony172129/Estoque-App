@@ -29,7 +29,30 @@ import {
   closeModal,
   bindDoubleClickEdit,
   openPhotosLightboxModal,
+  bindSwipeTabs,
+  applyTabSlideAnimation,
 } from './ui.js';
+
+const EPI_TABS = ['catalogo', 'kits', 'saidas', 'gastos'];
+
+export function handleEpiShortcut(key, ctx) {
+  const activeTab = (ctx && ctx.state && ctx.state.epiSubTab) || 'catalogo';
+  if (key === 'F2') {
+    if (activeTab === 'kits') {
+      openEpiKitModal(null, ctx);
+    } else if (activeTab === 'saidas') {
+      openSaidaEpiFormModal({}, ctx);
+    } else {
+      openEpiModal(null, ctx);
+    }
+    return true;
+  }
+  if (key === 'F3') {
+    openEntradaEpiModal('', ctx);
+    return true;
+  }
+  return false;
+}
 
 function formatEpiNotaNumero(numero) {
   return `EPI #${String(numero || 0).padStart(4, '0')}`;
@@ -48,7 +71,7 @@ function buildEpiNotaPreview(itens) {
   return extra > 0 ? `${parts} +${extra}` : parts;
 }
 
-export function renderEpiView(container, ctx) {
+export function renderEpiView(container, ctx, slideDirection = null) {
   const { state, onRefresh } = ctx;
   const activeTab = state.epiSubTab || 'catalogo'; // 'catalogo' | 'kits' | 'saidas' | 'gastos'
   const epis = state.epis || [];
@@ -62,17 +85,7 @@ export function renderEpiView(container, ctx) {
       <button type="button" class="btn btn--primary" id="btn-novo-kit">
         <span class="btn__icon">${ICONS.plus}</span>
         <span>Novo Kit</span>
-      </button>
-    `;
-  } else if (activeTab === 'saidas') {
-    actionsHtml = `
-      <button type="button" class="btn btn--primary" id="btn-nova-saida-epi">
-        <span class="btn__icon">${ICONS.plus}</span>
-        <span>Registrar Saída de EPI</span>
-      </button>
-      <button type="button" class="btn btn--secondary" id="btn-refresh-epi">
-        <span class="btn__icon">${ICONS.refresh}</span>
-        <span class="hide-sm">Atualizar</span>
+        <kbd class="kbd-hint hide-sm">F2</kbd>
       </button>
     `;
   } else if (activeTab === 'gastos') {
@@ -80,6 +93,7 @@ export function renderEpiView(container, ctx) {
       <button type="button" class="btn btn--success" id="btn-gastos-entrada-epi">
         <span class="btn__icon">${ICONS.arrowDownLeft}</span>
         <span>Registrar Entrada</span>
+        <kbd class="kbd-hint hide-sm">F3</kbd>
       </button>
       <button type="button" class="btn btn--secondary" id="btn-refresh-epi-gastos">
         <span class="btn__icon">${ICONS.refresh}</span>
@@ -170,11 +184,35 @@ export function renderEpiView(container, ctx) {
     </section>
   `;
 
+  const tabContent = container.querySelector('#epi-tab-content');
+  if (slideDirection) {
+    applyTabSlideAnimation(tabContent, slideDirection);
+    const activeTabBtn = container.querySelector('.top-tab--active');
+    if (activeTabBtn && typeof activeTabBtn.scrollIntoView === 'function') {
+      activeTabBtn.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+    }
+  }
+
+  bindSwipeTabs(tabContent, {
+    tabs: EPI_TABS,
+    currentTab: activeTab,
+    onChangeTab: (nextTab, dir) => {
+      hideChartTooltip();
+      state.epiSubTab = nextTab;
+      renderEpiView(container, ctx, dir);
+    },
+  });
+
   container.querySelectorAll('[data-epi-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      const nextTab = btn.dataset.epiTab;
+      if (nextTab === activeTab) return;
       hideChartTooltip();
-      state.epiSubTab = btn.dataset.epiTab;
-      renderEpiView(container, ctx);
+      const oldIdx = EPI_TABS.indexOf(activeTab);
+      const newIdx = EPI_TABS.indexOf(nextTab);
+      const dir = newIdx > oldIdx ? 'left' : 'right';
+      state.epiSubTab = nextTab;
+      renderEpiView(container, ctx, dir);
     });
   });
 
@@ -405,10 +443,12 @@ function renderCatalogoMarkup(state) {
         <button type="button" class="btn btn--secondary" id="btn-novo-epi">
           <span class="btn__icon">${ICONS.plus}</span>
           <span>Novo EPI</span>
+          <kbd class="kbd-hint hide-sm">F2</kbd>
         </button>
         <button type="button" class="btn btn--success" id="btn-entrada-epi">
           <span class="btn__icon">${ICONS.arrowDownLeft}</span>
           <span>Registrar Entrada</span>
+          <kbd class="kbd-hint hide-sm">F3</kbd>
         </button>
       </div>
 
@@ -637,6 +677,18 @@ function renderEpiSaidasMarkup(state) {
 
   return `
     <div class="panel">
+      <div class="panel-actions-bar">
+        <button type="button" class="btn btn--primary" id="btn-nova-saida-epi">
+          <span class="btn__icon">${ICONS.plus}</span>
+          <span>Registrar Saída de EPI</span>
+          <kbd class="kbd-hint hide-sm">F2</kbd>
+        </button>
+        <button type="button" class="btn btn--secondary" id="btn-refresh-epi" title="Atualizar lista">
+          <span class="btn__icon">${ICONS.refresh}</span>
+          <span>Atualizar</span>
+        </button>
+      </div>
+
       <div class="toolbar">
         <div class="search-box">
           <span class="search-box__icon">${ICONS.search}</span>

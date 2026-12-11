@@ -2917,6 +2917,65 @@ code {
   color: var(--warning-text);
 }
 
+/* ==========================================================================
+   ATALHOS DE TECLADO (F2 / F3) E TRANSIÇÃO DE TABS POR SWIPE
+   ========================================================================== */
+
+.kbd-hint {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 3px 5px;
+  margin-left: 4px;
+  border-radius: 5px;
+  border: 1px solid currentColor;
+  opacity: 0.72;
+  background: rgba(255, 255, 255, 0.14);
+  letter-spacing: 0.02em;
+}
+
+.btn--secondary .kbd-hint,
+.btn--ghost .kbd-hint {
+  background: var(--bg-subtle);
+  border-color: var(--border-strong);
+  color: var(--text-secondary);
+  opacity: 0.9;
+}
+
+@keyframes tabSlideLeft {
+  from {
+    opacity: 0.65;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes tabSlideRight {
+  from {
+    opacity: 0.65;
+    transform: translateX(-18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.tab-slide-left {
+  animation: tabSlideLeft 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tab-slide-right {
+  animation: tabSlideRight 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 @media (max-width: 767px) {
   .kits-grid {
     grid-template-columns: 1fr;
@@ -2962,6 +3021,10 @@ code {
 
   .devolucao-row__status {
     align-items: flex-start;
+  }
+
+  .kbd-hint {
+    display: none;
   }
 }
 

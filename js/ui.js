@@ -112,6 +112,72 @@ export function showToast(message, type = 'info') {
 let activeModalCleanup = null;
 let modalCloseTimer = null;
 
+export function isModalOpen() {
+  const overlay = document.getElementById('modal-overlay');
+  return Boolean(
+    overlay &&
+      overlay.classList.contains('modal-overlay--open') &&
+      !overlay.classList.contains('modal-overlay--closing')
+  );
+}
+
+function bindEnterNextField(modalEl) {
+  if (!modalEl) return;
+  modalEl.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    const target = e.target;
+    if (!target || typeof target.closest !== 'function') return;
+    const form = target.closest('form');
+    if (!form) return;
+
+    const tag = target.tagName;
+    const type = (target.type || '').toLowerCase();
+
+    // Em textarea, Shift+Enter quebra linha normalmente; Enter simples vai ao próximo campo
+    if (tag === 'TEXTAREA' && e.shiftKey) return;
+
+    // Permite confirmar normalmente quando o foco já está em um botão
+    if (tag === 'BUTTON' || type === 'submit' || type === 'button' || type === 'file') {
+      return;
+    }
+
+    if (tag !== 'INPUT' && tag !== 'SELECT' && tag !== 'TEXTAREA') {
+      return;
+    }
+
+    e.preventDefault();
+
+    const selector =
+      'input:not([type="hidden"]):not([type="file"]):not([type="submit"]):not([type="button"]):not([disabled]), select:not([disabled]), textarea:not([disabled])';
+    const fields = Array.from(form.querySelectorAll(selector)).filter((el) => {
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    });
+
+    const idx = fields.indexOf(target);
+    if (idx !== -1 && idx + 1 < fields.length) {
+      const next = fields[idx + 1];
+      next.focus();
+      if (
+        next.tagName === 'INPUT' &&
+        typeof next.select === 'function' &&
+        ['text', 'number', 'search', 'email', 'url', 'tel'].includes(
+          (next.type || 'text').toLowerCase()
+        )
+      ) {
+        next.select();
+      }
+      return;
+    }
+
+    // Último campo: move foco para o botão de confirmação sem enviar acidentalmente
+    const submitBtn = form.querySelector('button[type="submit"]:not([disabled])');
+    if (submitBtn) {
+      submitBtn.focus();
+    }
+  });
+}
+
 export function openModal({ title, subtitle = '', bodyHtml, size = 'md', onMount }) {
   const overlay = document.getElementById('modal-overlay');
   if (!overlay) return;
@@ -172,8 +238,11 @@ export function openModal({ title, subtitle = '', bodyHtml, size = 'md', onMount
     overlay.removeEventListener('click', handleOverlayClick);
   };
 
+  const modalEl = overlay.querySelector('.modal');
+  bindEnterNextField(modalEl);
+
   if (typeof onMount === 'function') {
-    onMount(overlay.querySelector('.modal'));
+    onMount(modalEl);
   }
 }
 
@@ -209,6 +278,105 @@ export function closeModal(immediate = false) {
   overlay.classList.remove('modal-overlay--visible');
   overlay.classList.add('modal-overlay--closing');
   modalCloseTimer = setTimeout(finalize, 160);
+}
+
+/**
+ * Permite navegar entre abas (Tabs) arrastando o dedo horizontalmente (swipe)
+ * sem interferir em tabelas com rolagem horizontal ou inputs.
+ */
+export function bindSwipeTabs(element, { tabs, currentTab, onChangeTab }) {
+  if (!element || !Array.isArray(tabs) || tabs.length < 2) return;
+  if (typeof onChangeTab !== 'function') return;
+
+  let startX = 0;
+  let startY = 0;
+  let startTime = 0;
+  let tracking = false;
+  let scrollHost = null;
+  let initialScrollLeft = 0;
+
+  element.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches.length !== 1 || isModalOpen()) {
+        tracking = false;
+        return;
+      }
+      const target = e.target;
+      if (
+        target &&
+        typeof target.closest === 'function' &&
+        target.closest('input, select, textarea, [data-no-swipe]')
+      ) {
+        tracking = false;
+        return;
+      }
+
+      // Verifica se o toque começou em algum container rolável horizontalmente (ex: tabela larga)
+      scrollHost = null;
+      let node = target;
+      while (node && node !== element && node !== document.body) {
+        if (node.scrollWidth > node.clientWidth + 6) {
+          const style = window.getComputedStyle(node);
+          if (style.overflowX === 'auto' || style.overflowX === 'scroll') {
+            scrollHost = node;
+            initialScrollLeft = node.scrollLeft;
+            break;
+          }
+        }
+        node = node.parentElement;
+      }
+
+      const touch = e.touches[0];
+      startX = touch.clientX;
+      startY = touch.clientY;
+      startTime = Date.now();
+      tracking = true;
+    },
+    { passive: true }
+  );
+
+  element.addEventListener(
+    'touchend',
+    (e) => {
+      if (!tracking || e.changedTouches.length !== 1) return;
+      tracking = false;
+
+      const touch = e.changedTouches[0];
+      const dx = touch.clientX - startX;
+      const dy = touch.clientY - startY;
+      const dt = Date.now() - startTime;
+
+      // Exige gesto horizontal claro e razoavelmente rápido
+      if (dt > 650 || Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.55) {
+        return;
+      }
+
+      // Se uma tabela rolável realmente rolou horizontalmente neste gesto, não troca a aba
+      if (scrollHost && Math.abs(scrollHost.scrollLeft - initialScrollLeft) > 8) {
+        return;
+      }
+
+      const currentIdx = tabs.indexOf(currentTab);
+      if (currentIdx === -1) return;
+
+      // Arrastou para a esquerda (dx < 0) -> próxima tab; para a direita (dx > 0) -> tab anterior
+      const nextIdx = dx < 0 ? currentIdx + 1 : currentIdx - 1;
+      if (nextIdx < 0 || nextIdx >= tabs.length) return;
+
+      const direction = dx < 0 ? 'left' : 'right';
+      onChangeTab(tabs[nextIdx], direction);
+    },
+    { passive: true }
+  );
+}
+
+export function applyTabSlideAnimation(element, direction) {
+  if (!element || !direction) return;
+  const cls = direction === 'left' ? 'tab-slide-left' : 'tab-slide-right';
+  element.classList.remove('tab-slide-left', 'tab-slide-right');
+  void element.offsetWidth;
+  element.classList.add(cls);
 }
 
 /**
