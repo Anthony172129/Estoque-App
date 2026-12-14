@@ -191,7 +191,14 @@ export function openModal({ title, subtitle = '', bodyHtml, size = 'md', onMount
     activeModalCleanup = null;
   }
 
-  overlay.classList.remove('modal-overlay--closing', 'modal-overlay--visible');
+  overlay.classList.remove(
+    'modal-overlay--closing',
+    'modal-overlay--visible',
+    'modal-overlay--full'
+  );
+  if (size === 'full') {
+    overlay.classList.add('modal-overlay--full');
+  }
   overlay.innerHTML = `
     <div class="modal modal--${size}" role="dialog" aria-modal="true" aria-labelledby="modal-title">
       <div class="modal__header">
@@ -263,7 +270,8 @@ export function closeModal(immediate = false) {
     overlay.classList.remove(
       'modal-overlay--open',
       'modal-overlay--visible',
-      'modal-overlay--closing'
+      'modal-overlay--closing',
+      'modal-overlay--full'
     );
     overlay.innerHTML = '';
     document.body.classList.remove('no-scroll');

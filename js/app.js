@@ -53,6 +53,7 @@ import {
   estornarMovimentacao,
   uploadNotaFoto,
   uploadMultiplasFotos,
+  updateCatalogFoto,
   atualizarAssinaturaNota,
   listEpiBundle,
 } from './dataService.js';
@@ -103,6 +104,7 @@ const state = {
   saidasLegacyMode: false,
   assinaturaSupported: true,
   devolucaoContinuoSupported: true,
+  itemFotoObsSupported: true,
   expandedNotaIds: new Set(),
   epis: [],
   epiEntradas: [],
@@ -110,6 +112,7 @@ const state = {
   epiSaidas: [],
   epiSchemaReady: true,
   epiPrecosFotosReady: true,
+  epiItemFotoObsReady: true,
   expandedEpiNotaIds: new Set(),
   profiles: [],
 
@@ -327,6 +330,7 @@ async function loadAllData() {
               saidas: [],
               schemaReady: true,
               precosFotosReady: true,
+              itemFotoObsReady: true,
             }),
       ]);
     state.materiais = materiais;
@@ -336,6 +340,7 @@ async function loadAllData() {
     state.saidasLegacyMode = Boolean(notasResult.legacyMode);
     state.assinaturaSupported = notasResult.assinaturaSupported !== false;
     state.devolucaoContinuoSupported = notasResult.devolucaoContinuoSupported !== false;
+    state.itemFotoObsSupported = notasResult.itemFotoObsSupported !== false;
     state.profiles = profiles;
     state.epis = epiBundle.epis || [];
     state.epiEntradas = epiBundle.entradas || [];
@@ -343,6 +348,7 @@ async function loadAllData() {
     state.epiSaidas = epiBundle.saidas || [];
     state.epiSchemaReady = epiBundle.schemaReady !== false;
     state.epiPrecosFotosReady = epiBundle.precosFotosReady !== false;
+    state.epiItemFotoObsReady = epiBundle.itemFotoObsReady !== false;
 
     // Atualiza o perfil atual caso o cargo tenha mudado no banco
     if (state.user) {
@@ -1020,6 +1026,15 @@ function renderSaidasView(container, slideDirection = null) {
           <div class="demo-banner__text">
             <span class="demo-banner__dot"></span>
             <span>Execute o SQL <code>supabase/migration_devolucao_continuo.sql</code> no Supabase para ativar Devoluções e a aba Contínuo.</span>
+          </div>
+        </div>
+      `
+          : !state.itemFotoObsSupported
+          ? `
+        <div class="demo-banner" style="border-radius: var(--radius-md); border: 1px solid var(--border);">
+          <div class="demo-banner__text">
+            <span class="demo-banner__dot"></span>
+            <span>Execute o SQL <code>supabase/migration_foto_material_item_obs.sql</code> no Supabase para salvar Foto do Material e Observações por item nas notas.</span>
           </div>
         </div>
       `
@@ -2583,8 +2598,9 @@ function openMovimentacaoModal(tipo, preselectedMaterialId = '') {
   openModal({
     title: 'Registrar Entrada de Material',
     subtitle: 'O saldo será somado automaticamente ao estoque.',
+    size: 'full',
     bodyHtml: `
-      <form id="mov-form" class="form-stack">
+      <form id="mov-form" class="form-stack fullscreen-form">
         <div class="field">
           <label for="mov-material" class="field__label">Material *</label>
           <select id="mov-material" class="input" required>
@@ -2648,7 +2664,7 @@ function openMovimentacaoModal(tipo, preselectedMaterialId = '') {
           <textarea
             id="mov-obs"
             class="input textarea"
-            rows="2"
+            rows="3"
             placeholder="Ex: Compra mensal, devolução em bom estado..."
           ></textarea>
         </div>
@@ -2865,76 +2881,134 @@ function openSaidaFormModal({
       ? `Editar Nota de Saída ${formatNotaNumero(existingNota.numero)}`
       : 'Registrar Saída de Materiais',
     subtitle: isEdit
-      ? 'Altere itens ou quantidades; o estoque será recalculado automaticamente.'
-      : 'Monte a nota adicionando quantos materiais forem retirados nesta saída.',
-    size: 'lg',
+      ? 'Altere itens, fotos ou observações; o estoque será recalculado automaticamente.'
+      : 'Adicione os materiais à esquerda e confira ou anexe foto e observações de cada item à direita.',
+    size: 'full',
     bodyHtml: `
-      <form id="saida-form" class="form-stack">
-        <div class="form-row">
-          <div class="field">
-            <label for="saida-funcionario" class="field__label">Colaborador responsável *</label>
-            <select id="saida-funcionario" class="input" required>
-              <option value="">Selecione quem retirou...</option>
-              ${activeFuncionarios
-                .map(
-                  (f) => `
-                <option value="${escapeHtml(f.id)}" ${
-                    initialFuncId === f.id ? 'selected' : ''
-                  }>
-                  ${escapeHtml(f.nome)}${f.cargo ? ` (${escapeHtml(f.cargo)})` : ''}${
-                    !f.ativo ? ' [Inativo]' : ''
-                  }
-                </option>
+      <form id="saida-form" class="nota-split-form">
+        <div class="nota-split-layout">
+          <div class="nota-split__left">
+            <div class="form-row">
+              <div class="field">
+                <label for="saida-funcionario" class="field__label">Colaborador responsável *</label>
+                <select id="saida-funcionario" class="input" required>
+                  <option value="">Selecione quem retirou...</option>
+                  ${activeFuncionarios
+                    .map(
+                      (f) => `
+                    <option value="${escapeHtml(f.id)}" ${
+                        initialFuncId === f.id ? 'selected' : ''
+                      }>
+                      ${escapeHtml(f.nome)}${f.cargo ? ` (${escapeHtml(f.cargo)})` : ''}${
+                        !f.ativo ? ' [Inativo]' : ''
+                      }
+                    </option>
+                  `
+                    )
+                    .join('')}
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="saida-data" class="field__label">Data / Hora</label>
+                <input
+                  type="datetime-local"
+                  id="saida-data"
+                  class="input"
+                  value="${escapeHtml(initialDateValue)}"
+                  required
+                />
+              </div>
+            </div>
+
+            <div class="saida-items">
+              <div class="saida-items__head">
+                <span class="field__label">Itens da Nota *</span>
+                <span class="saida-items__count" id="saida-items-count">1 item</span>
+              </div>
+
+              ${
+                availableMateriais.length === 0
+                  ? '<div class="form-feedback form-feedback--error">Todos os materiais estão com saldo zerado. Registre uma entrada em Estoque primeiro.</div>'
+                  : `
+                <div class="saida-items__list" id="saida-items-list"></div>
+                <button type="button" class="btn btn--secondary btn--add-item" id="btn-add-saida-item">
+                  <span class="btn__icon">${ICONS.plus}</span>
+                  <span>Adicionar outro item</span>
+                </button>
               `
-                )
-                .join('')}
-            </select>
+              }
+            </div>
+
+            <div class="field">
+              <label for="saida-obs" class="field__label">Destino / Obra / Observação Geral da Nota</label>
+              <textarea
+                id="saida-obs"
+                class="input textarea"
+                rows="2"
+                placeholder="Ex: Manutenção linha 2, obra galpão norte..."
+              >${escapeHtml(initialObs)}</textarea>
+            </div>
           </div>
 
-          <div class="field">
-            <label for="saida-data" class="field__label">Data / Hora</label>
-            <input
-              type="datetime-local"
-              id="saida-data"
-              class="input"
-              value="${escapeHtml(initialDateValue)}"
-              required
-            />
-          </div>
-        </div>
+          <aside class="nota-split__right" aria-label="Foto e observações do material selecionado">
+            <div class="material-inspector" id="saida-material-inspector">
+              <div class="material-inspector__head">
+                <div>
+                  <span class="material-inspector__eyebrow" id="insp-item-eyebrow">Item #1 selecionado</span>
+                  <h3 class="material-inspector__title" id="insp-item-title">Selecione um material</h3>
+                </div>
+                <span class="tag" id="insp-item-cat" style="display: none;"></span>
+              </div>
 
-        <div class="saida-items">
-          <div class="saida-items__head">
-            <span class="field__label">Itens da Nota *</span>
-            <span class="saida-items__count" id="saida-items-count">1 item</span>
-          </div>
+              <div class="material-inspector__meta" id="insp-item-meta" style="display: none;"></div>
 
-          ${
-            availableMateriais.length === 0
-              ? '<div class="form-feedback form-feedback--error">Todos os materiais estão com saldo zerado. Registre uma entrada em Estoque primeiro.</div>'
-              : `
-            <div class="saida-items__list" id="saida-items-list"></div>
-            <button type="button" class="btn btn--secondary btn--add-item" id="btn-add-saida-item">
-              <span class="btn__icon">${ICONS.plus}</span>
-              <span>Adicionar outro item</span>
-            </button>
-          `
-          }
-        </div>
+              <div class="material-inspector__section">
+                <div class="material-inspector__section-head">
+                  <span class="field__label">Foto do Material</span>
+                  <span class="status-pill status-pill--muted" id="insp-photo-source" style="display: none;"></span>
+                </div>
+                <div class="material-inspector__photo-stage" id="insp-photo-stage">
+                  <div class="material-inspector__photo-empty">
+                    <span class="material-inspector__photo-icon">${ICONS.camera}</span>
+                    <strong>Nenhuma foto anexada</strong>
+                    <span>Selecione um material à esquerda ou toque abaixo para anexar uma foto da galeria/câmera.</span>
+                  </div>
+                </div>
+                <div class="material-inspector__photo-actions">
+                  <label class="btn btn--secondary btn--sm" id="insp-photo-upload-label">
+                    <span class="btn__icon">${ICONS.camera}</span>
+                    <span id="insp-photo-upload-text">Adicionar Foto</span>
+                    <input type="file" id="insp-photo-input" accept="image/*" hidden />
+                  </label>
+                  <button type="button" class="btn btn--ghost btn--sm" id="insp-photo-remove" style="display: none;">
+                    Remover Foto
+                  </button>
+                </div>
+                <label class="checkbox-inline" id="insp-catalog-foto-wrap" style="display: none;">
+                  <input type="checkbox" id="insp-save-catalog-foto" />
+                  <span>Salvar também como foto padrão deste material no Estoque</span>
+                </label>
+              </div>
 
-        <div class="field">
-          <label for="saida-obs" class="field__label">Destino / Obra / Observação</label>
-          <textarea
-            id="saida-obs"
-            class="input textarea"
-            rows="2"
-            placeholder="Ex: Manutenção linha 2, kit EPI para obra..."
-          >${escapeHtml(initialObs)}</textarea>
+              <div class="material-inspector__catalog-obs" id="insp-catalog-obs" style="display: none;"></div>
+
+              <div class="material-inspector__section material-inspector__section--grow">
+                <label for="insp-item-obs" class="field__label">Observações quanto ao Material</label>
+                <textarea
+                  id="insp-item-obs"
+                  class="input textarea material-inspector__textarea"
+                  rows="4"
+                  placeholder="Ex: Estado da ferramenta na retirada, número de série, acessórios entregues, marcas de uso..."
+                ></textarea>
+              </div>
+            </div>
+          </aside>
         </div>
 
         <div id="saida-feedback" class="form-feedback"></div>
 
-        <div class="modal__footer">
+        <div class="modal__footer nota-split__footer">
           <button type="button" class="btn btn--secondary" id="saida-cancel">Cancelar</button>
           <button
             type="submit"
@@ -2948,14 +3022,145 @@ function openSaidaFormModal({
       </form>
     `,
     onMount(modal) {
-      modal.querySelector('#saida-cancel').addEventListener('click', () => closeModal());
+      const rowMeta = new Map();
+      let activeRowId = null;
+
+      const revokeAllPreviews = () => {
+        rowMeta.forEach((meta) => {
+          if (meta.pendingPreviewUrl) {
+            URL.revokeObjectURL(meta.pendingPreviewUrl);
+          }
+        });
+      };
+
+      modal.querySelector('#saida-cancel').addEventListener('click', () => {
+        revokeAllPreviews();
+        closeModal();
+      });
+
       const listEl = modal.querySelector('#saida-items-list');
       const countEl = modal.querySelector('#saida-items-count');
       const addBtn = modal.querySelector('#btn-add-saida-item');
       const submitBtn = modal.querySelector('#saida-submit');
       const feedback = modal.querySelector('#saida-feedback');
 
+      const inspEyebrow = modal.querySelector('#insp-item-eyebrow');
+      const inspTitle = modal.querySelector('#insp-item-title');
+      const inspCat = modal.querySelector('#insp-item-cat');
+      const inspMeta = modal.querySelector('#insp-item-meta');
+      const inspPhotoStage = modal.querySelector('#insp-photo-stage');
+      const inspPhotoSource = modal.querySelector('#insp-photo-source');
+      const inspPhotoInput = modal.querySelector('#insp-photo-input');
+      const inspPhotoUploadText = modal.querySelector('#insp-photo-upload-text');
+      const inspPhotoRemove = modal.querySelector('#insp-photo-remove');
+      const inspCatalogFotoWrap = modal.querySelector('#insp-catalog-foto-wrap');
+      const inspSaveCatalogFoto = modal.querySelector('#insp-save-catalog-foto');
+      const inspCatalogObs = modal.querySelector('#insp-catalog-obs');
+      const inspItemObs = modal.querySelector('#insp-item-obs');
+
       if (!listEl) return;
+
+      const getActiveRowEl = () =>
+        activeRowId
+          ? listEl.querySelector(`.saida-item-row[data-row-id="${activeRowId}"]`)
+          : null;
+
+      const renderInspector = () => {
+        const rows = Array.from(listEl.querySelectorAll('.saida-item-row'));
+        if (rows.length === 0) return;
+
+        let activeRow = getActiveRowEl();
+        if (!activeRow) {
+          activeRow = rows[0];
+          activeRowId = activeRow.dataset.rowId;
+        }
+
+        rows.forEach((r) => {
+          r.classList.toggle('saida-item-row--active', r.dataset.rowId === activeRowId);
+        });
+
+        const rowIndex = rows.indexOf(activeRow);
+        const matId = activeRow.querySelector('.saida-item-material').value;
+        const mat = materialById.get(matId) || null;
+        const meta = rowMeta.get(activeRowId) || {
+          observacao: '',
+          foto_url: null,
+          pendingFile: null,
+          pendingPreviewUrl: null,
+          saveAsCatalogFoto: false,
+        };
+
+        inspEyebrow.textContent = `Item #${rowIndex + 1} selecionado`;
+        if (mat) {
+          inspTitle.textContent = mat.nome;
+          inspCat.textContent = mat.categoria || 'Geral';
+          inspCat.style.display = 'inline-flex';
+          const metaChips = [
+            mat.codigo ? `Código: ${mat.codigo}` : null,
+            `Disponível: ${formatNumber(getMaxAvailableForMat(mat.id))} ${mat.unidade || 'un'}`,
+            mat.localizacao ? `Local: ${mat.localizacao}` : null,
+          ].filter(Boolean);
+          inspMeta.innerHTML = metaChips
+            .map((chip) => `<span class="material-inspector__chip">${escapeHtml(chip)}</span>`)
+            .join('');
+          inspMeta.style.display = 'flex';
+        } else {
+          inspTitle.textContent = 'Selecione um material à esquerda';
+          inspCat.style.display = 'none';
+          inspMeta.style.display = 'none';
+        }
+
+        const itemPhoto = meta.pendingPreviewUrl || meta.foto_url || null;
+        const catalogPhoto = mat && mat.foto_url ? mat.foto_url : null;
+        const displayPhoto = itemPhoto || catalogPhoto;
+
+        if (displayPhoto) {
+          inspPhotoStage.innerHTML = `
+            <a href="${escapeHtml(displayPhoto)}" target="_blank" rel="noopener" class="material-inspector__photo-link" title="Abrir foto em tela cheia">
+              <img src="${escapeHtml(displayPhoto)}" alt="Foto do material" class="material-inspector__photo-img" />
+            </a>
+          `;
+          inspPhotoSource.textContent = itemPhoto ? 'Foto deste item' : 'Foto do catálogo';
+          inspPhotoSource.className = itemPhoto
+            ? 'status-pill status-pill--ok'
+            : 'status-pill status-pill--info';
+          inspPhotoSource.style.display = 'inline-flex';
+          inspPhotoUploadText.textContent = 'Trocar Foto';
+        } else {
+          inspPhotoStage.innerHTML = `
+            <div class="material-inspector__photo-empty">
+              <span class="material-inspector__photo-icon">${ICONS.camera}</span>
+              <strong>${mat ? 'Material sem foto cadastrada' : 'Nenhuma foto selecionada'}</strong>
+              <span>Toque em "Adicionar Foto" para registrar uma imagem do material ou da condição de retirada.</span>
+            </div>
+          `;
+          inspPhotoSource.style.display = 'none';
+          inspPhotoUploadText.textContent = 'Adicionar Foto';
+        }
+
+        inspPhotoRemove.style.display = itemPhoto ? 'inline-flex' : 'none';
+
+        if (meta.pendingFile && mat) {
+          inspCatalogFotoWrap.style.display = 'flex';
+          inspSaveCatalogFoto.checked = Boolean(meta.saveAsCatalogFoto);
+        } else {
+          inspCatalogFotoWrap.style.display = 'none';
+        }
+
+        if (mat && mat.observacao) {
+          inspCatalogObs.innerHTML = `
+            <span class="receipt__meta-label">Observação do cadastro do material</span>
+            <p>${escapeHtml(mat.observacao)}</p>
+          `;
+          inspCatalogObs.style.display = 'block';
+        } else {
+          inspCatalogObs.style.display = 'none';
+        }
+
+        if (inspItemObs.value !== (meta.observacao || '')) {
+          inspItemObs.value = meta.observacao || '';
+        }
+      };
 
       const updateSummaryAndValidation = () => {
         const rows = Array.from(listEl.querySelectorAll('.saida-item-row'));
@@ -2994,7 +3199,23 @@ function openSaidaFormModal({
 
           const matId = row.querySelector('.saida-item-material').value;
           const hint = row.querySelector('.saida-item-row__hint');
+          const badgesEl = row.querySelector('.saida-item-row__badges');
           const mat = materialById.get(matId);
+          const meta = rowMeta.get(row.dataset.rowId) || {};
+
+          if (badgesEl) {
+            const pills = [];
+            if (meta.pendingPreviewUrl || meta.foto_url) {
+              pills.push('<span class="item-mini-badge item-mini-badge--photo">Foto</span>');
+            } else if (mat && mat.foto_url) {
+              pills.push('<span class="item-mini-badge">Foto cat.</span>');
+            }
+            if (meta.observacao && meta.observacao.trim()) {
+              pills.push('<span class="item-mini-badge item-mini-badge--obs">Obs.</span>');
+            }
+            badgesEl.innerHTML = pills.join('');
+          }
+
           if (!mat) {
             hint.textContent = '';
             hint.className = 'saida-item-row__hint';
@@ -3015,13 +3236,86 @@ function openSaidaFormModal({
             hint.className = 'saida-item-row__hint';
           }
         });
+
+        renderInspector();
       };
 
-      const addItemRow = (selectedMatId = '', initialQty = '', focusSelect = false) => {
+      const setActiveRow = (id) => {
+        if (!id) return;
+        activeRowId = id;
+        renderInspector();
+      };
+
+      inspItemObs.addEventListener('input', () => {
+        if (!activeRowId) return;
+        const meta = rowMeta.get(activeRowId);
+        if (!meta) return;
+        meta.observacao = inspItemObs.value;
+        updateSummaryAndValidation();
+      });
+
+      inspPhotoInput.addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file || !activeRowId) return;
+        const meta = rowMeta.get(activeRowId);
+        if (!meta) return;
+        if (meta.pendingPreviewUrl) {
+          URL.revokeObjectURL(meta.pendingPreviewUrl);
+        }
+        meta.pendingFile = file;
+        meta.pendingPreviewUrl = URL.createObjectURL(file);
+
+        const activeRow = getActiveRowEl();
+        const matId = activeRow ? activeRow.querySelector('.saida-item-material').value : '';
+        const mat = materialById.get(matId);
+        meta.saveAsCatalogFoto = Boolean(mat && !mat.foto_url);
+
+        inspPhotoInput.value = '';
+        updateSummaryAndValidation();
+      });
+
+      inspPhotoRemove.addEventListener('click', () => {
+        if (!activeRowId) return;
+        const meta = rowMeta.get(activeRowId);
+        if (!meta) return;
+        if (meta.pendingPreviewUrl) {
+          URL.revokeObjectURL(meta.pendingPreviewUrl);
+        }
+        meta.pendingFile = null;
+        meta.pendingPreviewUrl = null;
+        meta.foto_url = null;
+        meta.saveAsCatalogFoto = false;
+        updateSummaryAndValidation();
+      });
+
+      inspSaveCatalogFoto.addEventListener('change', () => {
+        if (!activeRowId) return;
+        const meta = rowMeta.get(activeRowId);
+        if (meta) {
+          meta.saveAsCatalogFoto = inspSaveCatalogFoto.checked;
+        }
+      });
+
+      const addItemRow = (
+        selectedMatId = '',
+        initialQty = '',
+        focusSelect = false,
+        initialItemObs = '',
+        initialItemFoto = null
+      ) => {
         rowSeq += 1;
+        const idStr = String(rowSeq);
+        rowMeta.set(idStr, {
+          observacao: initialItemObs || '',
+          foto_url: initialItemFoto || null,
+          pendingFile: null,
+          pendingPreviewUrl: null,
+          saveAsCatalogFoto: false,
+        });
+
         const row = document.createElement('div');
-        row.className = 'saida-item-row';
-        row.dataset.rowId = String(rowSeq);
+        row.className = 'saida-item-row saida-item-row--selectable';
+        row.dataset.rowId = idStr;
         row.innerHTML = `
           <div class="saida-item-row__controls">
             <span class="saida-item-row__index mono">#1</span>
@@ -3051,22 +3345,42 @@ function openSaidaFormModal({
               ${ICONS.close}
             </button>
           </div>
-          <div class="saida-item-row__hint"></div>
+          <div class="saida-item-row__foot">
+            <div class="saida-item-row__hint"></div>
+            <div class="saida-item-row__badges"></div>
+          </div>
         `;
 
-        row
-          .querySelector('.saida-item-material')
-          .addEventListener('change', updateSummaryAndValidation);
-        row
-          .querySelector('.saida-item-qty')
-          .addEventListener('input', updateSummaryAndValidation);
+        row.addEventListener('click', (e) => {
+          if (e.target.closest('.saida-item-row__remove')) return;
+          setActiveRow(idStr);
+        });
+        row.addEventListener('focusin', () => setActiveRow(idStr));
+
+        row.querySelector('.saida-item-material').addEventListener('change', () => {
+          setActiveRow(idStr);
+          updateSummaryAndValidation();
+        });
+        row.querySelector('.saida-item-qty').addEventListener('input', updateSummaryAndValidation);
         row.querySelector('.saida-item-row__remove').addEventListener('click', () => {
           if (listEl.querySelectorAll('.saida-item-row').length <= 1) return;
+          const meta = rowMeta.get(idStr);
+          if (meta && meta.pendingPreviewUrl) {
+            URL.revokeObjectURL(meta.pendingPreviewUrl);
+          }
+          rowMeta.delete(idStr);
           row.remove();
+          if (activeRowId === idStr) {
+            const firstRemaining = listEl.querySelector('.saida-item-row');
+            activeRowId = firstRemaining ? firstRemaining.dataset.rowId : null;
+          }
           updateSummaryAndValidation();
         });
 
         listEl.appendChild(row);
+        if (!activeRowId || focusSelect) {
+          activeRowId = idStr;
+        }
         updateSummaryAndValidation();
 
         if (focusSelect) {
@@ -3076,14 +3390,20 @@ function openSaidaFormModal({
 
       if (isEdit && Array.isArray(existingNota.itens) && existingNota.itens.length > 0) {
         existingNota.itens.forEach((item) => {
-          addItemRow(item.material_id, String(item.quantidade), false);
+          addItemRow(
+            item.material_id,
+            String(item.quantidade),
+            false,
+            item.observacao || '',
+            item.foto_url || null
+          );
         });
       } else {
-        addItemRow(preselectedMaterialId, '', false);
+        addItemRow(preselectedMaterialId, '', false, '', null);
       }
 
       if (addBtn) {
-        addBtn.addEventListener('click', () => addItemRow('', '', true));
+        addBtn.addEventListener('click', () => addItemRow('', '', true, '', null));
       }
 
       const form = modal.querySelector('#saida-form');
@@ -3097,20 +3417,28 @@ function openSaidaFormModal({
         const observacao = modal.querySelector('#saida-obs').value;
 
         const rows = Array.from(listEl.querySelectorAll('.saida-item-row'));
-        const itens = rows.map((row) => ({
-          material_id: row.querySelector('.saida-item-material').value,
-          quantidade: Number(row.querySelector('.saida-item-qty').value),
-        }));
+        const rawItens = rows.map((row) => {
+          const meta = rowMeta.get(row.dataset.rowId) || {};
+          return {
+            rowId: row.dataset.rowId,
+            material_id: row.querySelector('.saida-item-material').value,
+            quantidade: Number(row.querySelector('.saida-item-qty').value),
+            observacao: meta.observacao || null,
+            foto_url: meta.foto_url || null,
+            pendingFile: meta.pendingFile || null,
+            saveAsCatalogFoto: Boolean(meta.saveAsCatalogFoto),
+          };
+        });
 
         if (!funcionario_id) {
           feedback.className = 'form-feedback form-feedback--error';
-          feedback.textContent = 'Selecione o funcionário responsável pela retirada.';
+          feedback.textContent = 'Selecione o colaborador responsável pela retirada.';
           return;
         }
 
         const totals = new Map();
-        for (let i = 0; i < itens.length; i += 1) {
-          const item = itens[i];
+        for (let i = 0; i < rawItens.length; i += 1) {
+          const item = rawItens[i];
           if (!item.material_id) {
             feedback.className = 'form-feedback form-feedback--error';
             feedback.textContent = `Selecione o material no item #${i + 1}.`;
@@ -3140,9 +3468,34 @@ function openSaidaFormModal({
 
         submitBtn.disabled = true;
         submitBtn.dataset.submitting = '1';
-        submitBtn.textContent = 'Salvando...';
+        const hasPendingPhotos = rawItens.some((i) => Boolean(i.pendingFile));
+        submitBtn.textContent = hasPendingPhotos ? 'Enviando fotos...' : 'Salvando...';
 
         try {
+          const itens = [];
+          for (let i = 0; i < rawItens.length; i += 1) {
+            const item = rawItens[i];
+            let finalFotoUrl = item.foto_url;
+            if (item.pendingFile) {
+              finalFotoUrl = await uploadNotaFoto(
+                `${item.material_id}_${i + 1}`,
+                item.pendingFile,
+                'item-material'
+              );
+              if (item.saveAsCatalogFoto && finalFotoUrl) {
+                await updateCatalogFoto('materiais', item.material_id, finalFotoUrl);
+              }
+            }
+            itens.push({
+              material_id: item.material_id,
+              quantidade: item.quantidade,
+              observacao: item.observacao,
+              foto_url: finalFotoUrl,
+            });
+          }
+
+          submitBtn.textContent = 'Salvando...';
+
           if (isEdit) {
             await atualizarNotaSaida(existingNota.id, {
               funcionario_id,
@@ -3150,6 +3503,7 @@ function openSaidaFormModal({
               observacao,
               data_saida,
             });
+            revokeAllPreviews();
             closeModal();
             showToast(
               `Nota ${formatNotaNumero(existingNota.numero)} atualizada e estoque recalculado!`,
@@ -3162,6 +3516,7 @@ function openSaidaFormModal({
               observacao,
               data_saida,
             });
+            revokeAllPreviews();
             closeModal();
             showToast(
               itens.length === 1
@@ -3183,6 +3538,94 @@ function openSaidaFormModal({
   });
 }
 
+function renderReadonlyMaterialInspectorHtml(item, idx, catalogMat = null) {
+  const mat = { ...(catalogMat || {}), ...((item && item.material) || {}) };
+  const itemFoto = item && item.foto_url ? item.foto_url : null;
+  const catalogFoto = mat && mat.foto_url ? mat.foto_url : null;
+  const displayPhoto = itemFoto || catalogFoto;
+  const metaChips = [
+    mat.codigo ? `Código: ${mat.codigo}` : null,
+    mat.localizacao ? `Local: ${mat.localizacao}` : null,
+    item && item.quantidade !== undefined
+      ? `Saída: ${formatNumber(item.quantidade)} ${mat.unidade || 'un'}`
+      : null,
+  ].filter(Boolean);
+
+  return `
+    <div class="material-inspector__head">
+      <div>
+        <span class="material-inspector__eyebrow">Item #${idx + 1} da Nota</span>
+        <h3 class="material-inspector__title">${escapeHtml(
+          mat.nome || 'Material não identificado'
+        )}</h3>
+      </div>
+      ${mat.categoria ? `<span class="tag">${escapeHtml(mat.categoria)}</span>` : ''}
+    </div>
+
+    ${
+      metaChips.length > 0
+        ? `<div class="material-inspector__meta">${metaChips
+            .map((c) => `<span class="material-inspector__chip">${escapeHtml(c)}</span>`)
+            .join('')}</div>`
+        : ''
+    }
+
+    <div class="material-inspector__section">
+      <div class="material-inspector__section-head">
+        <span class="field__label">Foto do Material</span>
+        ${
+          displayPhoto
+            ? `<span class="status-pill ${
+                itemFoto ? 'status-pill--ok' : 'status-pill--info'
+              }">${itemFoto ? 'Foto deste item' : 'Foto do catálogo'}</span>`
+            : ''
+        }
+      </div>
+      <div class="material-inspector__photo-stage">
+        ${
+          displayPhoto
+            ? `
+          <a href="${escapeHtml(
+            displayPhoto
+          )}" target="_blank" rel="noopener" class="material-inspector__photo-link" title="Abrir foto em tela cheia">
+            <img src="${escapeHtml(
+              displayPhoto
+            )}" alt="Foto do material" class="material-inspector__photo-img" />
+          </a>
+        `
+            : `
+          <div class="material-inspector__photo-empty">
+            <span class="material-inspector__photo-icon">${ICONS.camera}</span>
+            <strong>Sem foto registrada</strong>
+            <span>Clique em "Editar" para anexar uma foto deste material ou da condição na retirada.</span>
+          </div>
+        `
+        }
+      </div>
+    </div>
+
+    <div class="material-inspector__section">
+      <span class="field__label">Observações quanto ao Material</span>
+      ${
+        item && item.observacao
+          ? `<div class="material-inspector__obs-box"><p>${escapeHtml(item.observacao)}</p></div>`
+          : `<div class="material-inspector__obs-empty">Nenhuma observação específica registrada para este item nesta nota.</div>`
+      }
+    </div>
+
+    ${
+      mat.observacao
+        ? `
+      <div class="material-inspector__catalog-obs">
+        <span class="receipt__meta-label">Observação do cadastro do material</span>
+        <p>${escapeHtml(mat.observacao)}</p>
+      </div>
+    `
+        : ''
+    }
+  `;
+}
+
 function openNotaSaidaModal(nota) {
   const func = nota.funcionario || {};
   const autor = nota.registrado_por_profile || {};
@@ -3190,256 +3633,345 @@ function openNotaSaidaModal(nota) {
   const ret = getNotaReturnSummary(nota);
   const totalUnidades = itens.reduce((acc, i) => acc + (Number(i.quantidade) || 0), 0);
   const canDelete = hasPermission(state.user.cargo, 'reverseMovements');
+  const matById = new Map((state.materiais || []).map((m) => [m.id, m]));
 
   openModal({
     title: `Nota de Saída ${formatNotaNumero(nota.numero)}`,
-    subtitle: `Emitida em ${formatDateTime(nota.data_saida)}`,
-    size: 'lg',
+    subtitle: `Emitida em ${formatDateTime(nota.data_saida)} • Clique em qualquer item à esquerda para ver foto e observações à direita.`,
+    size: 'full',
     bodyHtml: `
-      <div class="receipt" id="printable-receipt">
-        <div class="receipt__head">
-          <div>
-            <div class="receipt__brand">ALMOXARIFADO • COMPROVANTE DE SAÍDA</div>
-            <div class="receipt__number mono">NOTA ${escapeHtml(
-              formatNotaNumero(nota.numero)
-            )}</div>
-          </div>
-          <div class="row-actions" style="flex-wrap: wrap; justify-content: flex-end;">
-            ${
-              nota.continua
-                ? '<span class="status-pill status-pill--info">Contínuo</span>'
-                : ''
-            }
-            ${
-              ret.isFullyReturned
-                ? '<span class="status-pill status-pill--ok">Devolvido</span>'
-                : ret.isPartialReturn
-                ? '<span class="status-pill status-pill--warning">Devolução Parcial</span>'
-                : ''
-            }
-            <span class="status-pill ${
-              nota.assinada ? 'status-pill--ok' : 'status-pill--warning'
-            }">
-              ${nota.assinada ? 'Assinada' : 'Não Assinada'}
-            </span>
-          </div>
-        </div>
+      <div class="nota-split-form">
+        <div class="nota-split-layout">
+          <div class="nota-split__left">
+            <div class="receipt" id="printable-receipt">
+              <div class="receipt__head">
+                <div>
+                  <div class="receipt__brand">ALMOXARIFADO • COMPROVANTE DE SAÍDA</div>
+                  <div class="receipt__number mono">NOTA ${escapeHtml(
+                    formatNotaNumero(nota.numero)
+                  )}</div>
+                </div>
+                <div class="row-actions" style="flex-wrap: wrap; justify-content: flex-end;">
+                  ${
+                    nota.continua
+                      ? '<span class="status-pill status-pill--info">Contínuo</span>'
+                      : ''
+                  }
+                  ${
+                    ret.isFullyReturned
+                      ? '<span class="status-pill status-pill--ok">Devolvido</span>'
+                      : ret.isPartialReturn
+                      ? '<span class="status-pill status-pill--warning">Devolução Parcial</span>'
+                      : ''
+                  }
+                  <span class="status-pill ${
+                    nota.assinada ? 'status-pill--ok' : 'status-pill--warning'
+                  }">
+                    ${nota.assinada ? 'Assinada' : 'Não Assinada'}
+                  </span>
+                </div>
+              </div>
 
-        <div class="receipt__meta-grid">
-          <div class="receipt__meta-box">
-            <span class="receipt__meta-label">Colaborador (Retirou)</span>
-            <strong>${escapeHtml(func.nome || 'Não informado')}</strong>
-            <span class="cell-secondary">${escapeHtml(
-              [func.matricula, func.cargo, func.setor].filter(Boolean).join(' • ') || '—'
-            )}</span>
-          </div>
+              <div class="receipt__meta-grid">
+                <div class="receipt__meta-box">
+                  <span class="receipt__meta-label">Colaborador (Retirou)</span>
+                  <strong>${escapeHtml(func.nome || 'Não informado')}</strong>
+                  <span class="cell-secondary">${escapeHtml(
+                    [func.matricula, func.cargo, func.setor].filter(Boolean).join(' • ') || '—'
+                  )}</span>
+                </div>
 
-          <div class="receipt__meta-box">
-            <span class="receipt__meta-label">Data / Hora e Responsável</span>
-            <strong class="mono">${escapeHtml(formatDateTime(nota.data_saida))}</strong>
-            <span class="cell-secondary">Registrado por: ${escapeHtml(
-              autor.nome || '—'
-            )}</span>
-            ${
-              nota.assinada && nota.assinada_em
-                ? `<span class="cell-secondary">Assinada em: ${escapeHtml(
-                    formatDateTime(nota.assinada_em)
-                  )}</span>`
-                : ''
-            }
-            ${
-              nota.continua && nota.continua_em
-                ? `<span class="cell-secondary">Em Contínuo desde: ${escapeHtml(
-                    formatDateTime(nota.continua_em)
-                  )}</span>`
-                : ''
-            }
-            ${
-              nota.devolucao_registrada_em
-                ? `<span class="cell-secondary">Última devolução: ${escapeHtml(
-                    formatDateTime(nota.devolucao_registrada_em)
-                  )}</span>`
-                : ''
-            }
-          </div>
-        </div>
+                <div class="receipt__meta-box">
+                  <span class="receipt__meta-label">Data / Hora e Responsável</span>
+                  <strong class="mono">${escapeHtml(formatDateTime(nota.data_saida))}</strong>
+                  <span class="cell-secondary">Registrado por: ${escapeHtml(
+                    autor.nome || '—'
+                  )}</span>
+                  ${
+                    nota.assinada && nota.assinada_em
+                      ? `<span class="cell-secondary">Assinada em: ${escapeHtml(
+                          formatDateTime(nota.assinada_em)
+                        )}</span>`
+                      : ''
+                  }
+                  ${
+                    nota.continua && nota.continua_em
+                      ? `<span class="cell-secondary">Em Contínuo desde: ${escapeHtml(
+                          formatDateTime(nota.continua_em)
+                        )}</span>`
+                      : ''
+                  }
+                  ${
+                    nota.devolucao_registrada_em
+                      ? `<span class="cell-secondary">Última devolução: ${escapeHtml(
+                          formatDateTime(nota.devolucao_registrada_em)
+                        )}</span>`
+                      : ''
+                  }
+                </div>
+              </div>
 
-        <div class="receipt__divider"></div>
+              <div class="receipt__divider"></div>
 
-        <div class="receipt__table-wrap">
-          <table class="receipt__table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Código</th>
-                <th>Descrição do Material</th>
-                <th class="text-right">${
-                  ret.hasAnyReturn ? 'Saída / Volta' : 'Quantidade'
-                }</th>
-                ${ret.hasAnyReturn ? '<th class="text-right">Situação</th>' : ''}
-              </tr>
-            </thead>
-            <tbody>
-              ${itens
-                .map((item, idx) => {
-                  const mat = item.material || {};
-                  const volta = Number(item.quantidade_devolvida) || 0;
-                  const unit = mat.unidade || 'un';
-                  return `
+              <div class="receipt__table-wrap">
+                <table class="receipt__table">
+                  <thead>
                     <tr>
-                      <td class="mono cell-secondary">${String(idx + 1).padStart(2, '0')}</td>
-                      <td class="mono cell-secondary">${escapeHtml(mat.codigo || '—')}</td>
-                      <td class="cell-primary">${escapeHtml(
-                        mat.nome || 'Material removido'
-                      )}</td>
-                      <td class="mono text-right text-nowrap">
-                        ${
-                          ret.hasAnyReturn
-                            ? `Saída: <strong>${escapeHtml(
-                                formatNumber(item.quantidade)
-                              )}</strong> / Volta: <strong>${escapeHtml(
-                                formatNumber(volta)
-                              )}</strong> <span class="unit-label">${escapeHtml(unit)}</span>`
-                            : `<strong>${escapeHtml(
-                                formatNumber(item.quantidade)
-                              )}</strong> <span class="unit-label">${escapeHtml(unit)}</span>`
-                        }
-                      </td>
-                      ${
-                        ret.hasAnyReturn
-                          ? `<td class="text-right text-nowrap">${renderItemReturnStatusPill(
-                              item
-                            )}</td>`
-                          : ''
-                      }
+                      <th>#</th>
+                      <th>Código</th>
+                      <th>Descrição do Material</th>
+                      <th class="text-right">${
+                        ret.hasAnyReturn ? 'Saída / Volta' : 'Quantidade'
+                      }</th>
+                      ${ret.hasAnyReturn ? '<th class="text-right">Situação</th>' : ''}
                     </tr>
-                  `;
-                })
-                .join('')}
-            </tbody>
-          </table>
+                  </thead>
+                  <tbody>
+                    ${itens
+                      .map((item, idx) => {
+                        const catMat = matById.get(item.material_id) || null;
+                        const mat = { ...(catMat || {}), ...(item.material || {}) };
+                        const volta = Number(item.quantidade_devolvida) || 0;
+                        const unit = mat.unidade || 'un';
+                        const hasPhoto = Boolean(item.foto_url || mat.foto_url);
+                        const hasObs = Boolean(item.observacao);
+                        return `
+                          <tr
+                            class="receipt__row--clickable ${
+                              idx === 0 ? 'receipt__row--active' : ''
+                            }"
+                            data-receipt-item-idx="${idx}"
+                            title="Clique para inspecionar foto e observações à direita"
+                          >
+                            <td class="mono cell-secondary">${String(idx + 1).padStart(2, '0')}</td>
+                            <td class="mono cell-secondary">${escapeHtml(mat.codigo || '—')}</td>
+                            <td>
+                              <div class="cell-primary">${escapeHtml(
+                                mat.nome || 'Material removido'
+                              )}</div>
+                              ${
+                                hasPhoto || hasObs
+                                  ? `<div class="receipt__item-badges">
+                                      ${
+                                        hasPhoto
+                                          ? '<span class="item-mini-badge item-mini-badge--photo">Foto</span>'
+                                          : ''
+                                      }
+                                      ${
+                                        hasObs
+                                          ? '<span class="item-mini-badge item-mini-badge--obs">Obs.</span>'
+                                          : ''
+                                      }
+                                    </div>`
+                                  : ''
+                              }
+                            </td>
+                            <td class="mono text-right text-nowrap">
+                              ${
+                                ret.hasAnyReturn
+                                  ? `Saída: <strong>${escapeHtml(
+                                      formatNumber(item.quantidade)
+                                    )}</strong> / Volta: <strong>${escapeHtml(
+                                      formatNumber(volta)
+                                    )}</strong> <span class="unit-label">${escapeHtml(
+                                      unit
+                                    )}</span>`
+                                  : `<strong>${escapeHtml(
+                                      formatNumber(item.quantidade)
+                                    )}</strong> <span class="unit-label">${escapeHtml(
+                                      unit
+                                    )}</span>`
+                              }
+                            </td>
+                            ${
+                              ret.hasAnyReturn
+                                ? `<td class="text-right text-nowrap">${renderItemReturnStatusPill(
+                                    item
+                                  )}</td>`
+                                : ''
+                            }
+                          </tr>
+                        `;
+                      })
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="receipt__divider"></div>
+
+              <div class="receipt__totals">
+                <span>Total de itens diferentes: <strong class="mono">${itens.length}</strong></span>
+                <span>Soma das saídas: <strong class="mono">${escapeHtml(
+                  formatNumber(totalUnidades)
+                )}</strong></span>
+                ${
+                  ret.hasAnyReturn
+                    ? `<span>Devolvido: <strong class="mono">${escapeHtml(
+                        formatNumber(ret.totalVolta)
+                      )}</strong> • Falta: <strong class="mono">${escapeHtml(
+                        formatNumber(ret.totalFalta)
+                      )}</strong></span>`
+                    : ''
+                }
+              </div>
+
+              ${
+                nota.observacao
+                  ? `
+                <div class="receipt__obs">
+                  <span class="receipt__meta-label">Destino / Observação Geral</span>
+                  <p>${escapeHtml(nota.observacao)}</p>
+                </div>
+              `
+                  : ''
+              }
+
+              ${
+                nota.devolucao_observacao
+                  ? `
+                <div class="receipt__obs">
+                  <span class="receipt__meta-label">Observação da Devolução</span>
+                  <p>${escapeHtml(nota.devolucao_observacao)}</p>
+                </div>
+              `
+                  : ''
+              }
+            </div>
+          </div>
+
+          <aside class="nota-split__right" aria-label="Foto e observações do item selecionado">
+            <div class="material-inspector" id="nota-view-inspector">
+              ${
+                itens.length > 0
+                  ? renderReadonlyMaterialInspectorHtml(
+                      itens[0],
+                      0,
+                      matById.get(itens[0].material_id)
+                    )
+                  : '<div class="material-inspector__obs-empty">Esta nota não possui itens cadastrados.</div>'
+              }
+              ${
+                nota.foto_assinatura_url
+                  ? `
+                <div class="material-inspector__section">
+                  <span class="field__label">Foto da Nota Assinada</span>
+                  <a href="${escapeHtml(
+                    nota.foto_assinatura_url
+                  )}" target="_blank" rel="noopener" class="material-inspector__photo-link">
+                    <img src="${escapeHtml(
+                      nota.foto_assinatura_url
+                    )}" alt="Foto da nota assinada" class="receipt__photo-img" />
+                  </a>
+                </div>
+              `
+                  : ''
+              }
+            </div>
+          </aside>
         </div>
 
-        <div class="receipt__divider"></div>
-
-        <div class="receipt__totals">
-          <span>Total de itens diferentes: <strong class="mono">${itens.length}</strong></span>
-          <span>Soma das saídas: <strong class="mono">${escapeHtml(
-            formatNumber(totalUnidades)
-          )}</strong></span>
-          ${
-            ret.hasAnyReturn
-              ? `<span>Devolvido: <strong class="mono">${escapeHtml(
-                  formatNumber(ret.totalVolta)
-                )}</strong> • Falta: <strong class="mono">${escapeHtml(
-                  formatNumber(ret.totalFalta)
-                )}</strong></span>`
-              : ''
-          }
-        </div>
-
-        ${
-          nota.observacao
-            ? `
-          <div class="receipt__obs">
-            <span class="receipt__meta-label">Destino / Observação</span>
-            <p>${escapeHtml(nota.observacao)}</p>
-          </div>
-        `
-            : ''
-        }
-
-        ${
-          nota.devolucao_observacao
-            ? `
-          <div class="receipt__obs">
-            <span class="receipt__meta-label">Observação da Devolução</span>
-            <p>${escapeHtml(nota.devolucao_observacao)}</p>
-          </div>
-        `
-            : ''
-        }
-
-        ${
-          nota.foto_assinatura_url
-            ? `
-          <div class="receipt__photo">
-            <span class="receipt__meta-label">Foto da Nota Assinada</span>
-            <a href="${escapeHtml(nota.foto_assinatura_url)}" target="_blank" rel="noopener">
-              <img src="${escapeHtml(nota.foto_assinatura_url)}" alt="Foto da nota assinada" class="receipt__photo-img" />
-            </a>
-          </div>
-        `
-            : ''
-        }
-      </div>
-
-      <div class="modal__footer modal__footer--split">
-        <div class="row-actions" style="flex-wrap: wrap;">
-          ${
-            nota.assinada && !nota.legacy
-              ? `
-            <button type="button" class="btn btn--success btn--sm" id="nota-modal-devolver">
-              <span class="btn__icon">${ICONS.undo}</span>
-              <span>Devolvido</span>
+        <div class="modal__footer modal__footer--split nota-split__footer">
+          <div class="row-actions" style="flex-wrap: wrap;">
+            ${
+              nota.assinada && !nota.legacy
+                ? `
+              <button type="button" class="btn btn--success btn--sm" id="nota-modal-devolver">
+                <span class="btn__icon">${ICONS.undo}</span>
+                <span>Devolvido</span>
+              </button>
+              <button type="button" class="btn btn--secondary btn--sm" id="nota-modal-continua">
+                <span class="btn__icon">${ICONS.repeat}</span>
+                <span>${nota.continua ? 'Mover p/ Assinadas' : 'Contínua'}</span>
+              </button>
+            `
+                : ''
+            }
+            ${
+              !nota.continua
+                ? `
+              <button
+                type="button"
+                class="btn ${nota.assinada ? 'btn--secondary' : 'btn--success'} btn--sm"
+                id="nota-modal-sign"
+              >
+                <span class="btn__icon">${ICONS.checkCircle}</span>
+                <span>${nota.assinada ? 'Marcar Não Assinada' : 'Marcar Assinada'}</span>
+              </button>
+            `
+                : ''
+            }
+            <button type="button" class="btn btn--secondary btn--sm" id="nota-modal-photo">
+              <span class="btn__icon">${ICONS.camera}</span>
+              <span>${nota.foto_assinatura_url ? 'Trocar Foto' : 'Foto'}</span>
             </button>
-            <button type="button" class="btn btn--secondary btn--sm" id="nota-modal-continua">
-              <span class="btn__icon">${ICONS.repeat}</span>
-              <span>${nota.continua ? 'Mover p/ Assinadas' : 'Contínua'}</span>
-            </button>
-          `
-              : ''
-          }
-          ${
-            !nota.continua
-              ? `
             <button
               type="button"
-              class="btn ${nota.assinada ? 'btn--secondary' : 'btn--success'} btn--sm"
-              id="nota-modal-sign"
+              class="btn btn--secondary btn--sm"
+              id="nota-modal-edit"
+              ${nota.legacy ? 'disabled' : ''}
             >
-              <span class="btn__icon">${ICONS.checkCircle}</span>
-              <span>${nota.assinada ? 'Marcar Não Assinada' : 'Marcar Assinada'}</span>
+              <span class="btn__icon">${ICONS.edit}</span>
+              <span>Editar</span>
             </button>
-          `
-              : ''
-          }
-          <button type="button" class="btn btn--secondary btn--sm" id="nota-modal-photo">
-            <span class="btn__icon">${ICONS.camera}</span>
-            <span>${nota.foto_assinatura_url ? 'Trocar Foto' : 'Foto'}</span>
-          </button>
-          <button
-            type="button"
-            class="btn btn--secondary btn--sm"
-            id="nota-modal-edit"
-            ${nota.legacy ? 'disabled' : ''}
-          >
-            <span class="btn__icon">${ICONS.edit}</span>
-            <span>Editar</span>
-          </button>
-          ${
-            canDelete
-              ? `
-            <button type="button" class="btn btn--danger btn--sm" id="nota-modal-delete">
-              <span class="btn__icon">${ICONS.trash}</span>
-              <span class="hide-sm">Apagar</span>
+            ${
+              canDelete
+                ? `
+              <button type="button" class="btn btn--danger btn--sm" id="nota-modal-delete">
+                <span class="btn__icon">${ICONS.trash}</span>
+                <span class="hide-sm">Apagar</span>
+              </button>
+            `
+                : ''
+            }
+          </div>
+          <div class="row-actions">
+            <button type="button" class="btn btn--secondary btn--sm" id="nota-modal-print">
+              <span class="btn__icon">${ICONS.printer}</span>
+              <span class="hide-sm">Imprimir</span>
             </button>
-          `
-              : ''
-          }
-        </div>
-        <div class="row-actions">
-          <button type="button" class="btn btn--secondary btn--sm" id="nota-modal-print">
-            <span class="btn__icon">${ICONS.printer}</span>
-            <span class="hide-sm">Imprimir</span>
-          </button>
-          <button type="button" class="btn btn--primary btn--sm" id="nota-modal-close">
-            Fechar
-          </button>
+            <button type="button" class="btn btn--primary btn--sm" id="nota-modal-close">
+              Fechar
+            </button>
+          </div>
         </div>
       </div>
     `,
     onMount(modal) {
+      const inspectorEl = modal.querySelector('#nota-view-inspector');
+      const signedPhotoHtml = nota.foto_assinatura_url
+        ? `
+          <div class="material-inspector__section">
+            <span class="field__label">Foto da Nota Assinada</span>
+            <a href="${escapeHtml(
+              nota.foto_assinatura_url
+            )}" target="_blank" rel="noopener" class="material-inspector__photo-link">
+              <img src="${escapeHtml(
+                nota.foto_assinatura_url
+              )}" alt="Foto da nota assinada" class="receipt__photo-img" />
+            </a>
+          </div>
+        `
+        : '';
+
+      const clickableRows = Array.from(modal.querySelectorAll('[data-receipt-item-idx]'));
+      clickableRows.forEach((tr) => {
+        tr.addEventListener('click', () => {
+          const idx = Number(tr.dataset.receiptItemIdx);
+          const item = itens[idx];
+          if (!item || !inspectorEl) return;
+          clickableRows.forEach((r) =>
+            r.classList.toggle('receipt__row--active', r === tr)
+          );
+          inspectorEl.innerHTML =
+            renderReadonlyMaterialInspectorHtml(
+              item,
+              idx,
+              matById.get(item.material_id)
+            ) + signedPhotoHtml;
+        });
+      });
+
       modal.querySelector('#nota-modal-close').addEventListener('click', () => closeModal());
       modal.querySelector('#nota-modal-print').addEventListener('click', () => {
         window.print();
@@ -3493,99 +4025,118 @@ function openDevolucaoNotaModal(nota) {
     showToast('Esta nota não possui itens para devolução.', 'warning');
     return;
   }
+  const matById = new Map((state.materiais || []).map((m) => [m.id, m]));
 
   openModal({
     title: `Devolução — Nota ${formatNotaNumero(nota.numero)}`,
     subtitle: `${func.nome || 'Colaborador'}${
       func.cargo ? ` (${func.cargo})` : ''
-    } • Informe a quantidade devolvida de cada item. O saldo volta automaticamente ao estoque.`,
-    size: 'lg',
+    } • Informe a quantidade devolvida à esquerda e confira foto e observações do item à direita.`,
+    size: 'full',
     bodyHtml: `
-      <form id="devolucao-form" class="form-stack">
-        <div class="devolucao-toolbar">
-          <span class="field__label">Itens da Nota (${itens.length})</span>
-          <div class="row-actions">
-            <button type="button" class="btn btn--xs btn--soft-success" id="btn-devolver-tudo">
-              Devolver Tudo
-            </button>
-            <button type="button" class="btn btn--xs btn--soft-neutral" id="btn-zerar-devolucao">
-              Zerar
-            </button>
+      <form id="devolucao-form" class="nota-split-form">
+        <div class="nota-split-layout">
+          <div class="nota-split__left">
+            <div class="devolucao-toolbar">
+              <span class="field__label">Itens da Nota (${itens.length})</span>
+              <div class="row-actions">
+                <button type="button" class="btn btn--xs btn--soft-success" id="btn-devolver-tudo">
+                  Devolver Tudo
+                </button>
+                <button type="button" class="btn btn--xs btn--soft-neutral" id="btn-zerar-devolucao">
+                  Zerar
+                </button>
+              </div>
+            </div>
+
+            <div class="devolucao-list" id="devolucao-items-list">
+              ${itens
+                .map((item, idx) => {
+                  const catMat = matById.get(item.material_id) || null;
+                  const mat = { ...(catMat || {}), ...(item.material || {}) };
+                  const unit = mat.unidade || 'un';
+                  const saida = Number(item.quantidade) || 0;
+                  const prevVolta = Math.min(
+                    saida,
+                    Math.max(0, Number(item.quantidade_devolvida) || 0)
+                  );
+                  return `
+                    <div
+                      class="devolucao-row devolucao-row--selectable ${
+                        idx === 0 ? 'devolucao-row--active' : ''
+                      }"
+                      data-dev-idx="${idx}"
+                      data-dev-item-id="${escapeHtml(item.id)}"
+                      data-dev-saida="${saida}"
+                      data-dev-prev="${prevVolta}"
+                      data-dev-unit="${escapeHtml(unit)}"
+                    >
+                      <div class="devolucao-row__head">
+                        <div>
+                          <span class="mono cell-secondary">#${idx + 1}</span>
+                          <strong class="cell-primary">${escapeHtml(
+                            mat.nome || 'Material removido'
+                          )}</strong>
+                          ${
+                            mat.codigo
+                              ? `<span class="mono cell-secondary">(${escapeHtml(mat.codigo)})</span>`
+                              : ''
+                          }
+                        </div>
+                        <span class="qty-chip qty-chip--out mono">
+                          Saída: ${escapeHtml(formatNumber(saida))} ${escapeHtml(unit)}
+                        </span>
+                      </div>
+
+                      <div class="devolucao-row__controls">
+                        <div class="field" style="flex: 1; min-width: 150px;">
+                          <label class="field__label" for="dev-qty-${idx}">
+                            Quantidade Devolvida (${escapeHtml(unit)})
+                          </label>
+                          <input
+                            type="number"
+                            id="dev-qty-${idx}"
+                            class="input mono dev-qty-input"
+                            step="any"
+                            min="0"
+                            max="${saida}"
+                            value="${prevVolta}"
+                            required
+                          />
+                        </div>
+                        <div class="devolucao-row__status" data-dev-status></div>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
+
+            <div class="field">
+              <label for="devolucao-obs" class="field__label">Observação da Devolução (opcional)</label>
+              <textarea
+                id="devolucao-obs"
+                class="input textarea"
+                rows="3"
+                placeholder="Ex: 2 pás ficaram na frente de obra / fita isolante totalmente consumida..."
+              >${escapeHtml(nota.devolucao_observacao || '')}</textarea>
+            </div>
           </div>
-        </div>
 
-        <div class="devolucao-list" id="devolucao-items-list">
-          ${itens
-            .map((item, idx) => {
-              const mat = item.material || {};
-              const unit = mat.unidade || 'un';
-              const saida = Number(item.quantidade) || 0;
-              const prevVolta = Math.min(
-                saida,
-                Math.max(0, Number(item.quantidade_devolvida) || 0)
-              );
-              return `
-                <div
-                  class="devolucao-row"
-                  data-dev-item-id="${escapeHtml(item.id)}"
-                  data-dev-saida="${saida}"
-                  data-dev-prev="${prevVolta}"
-                  data-dev-unit="${escapeHtml(unit)}"
-                >
-                  <div class="devolucao-row__head">
-                    <div>
-                      <span class="mono cell-secondary">#${idx + 1}</span>
-                      <strong class="cell-primary">${escapeHtml(
-                        mat.nome || 'Material removido'
-                      )}</strong>
-                      ${
-                        mat.codigo
-                          ? `<span class="mono cell-secondary">(${escapeHtml(mat.codigo)})</span>`
-                          : ''
-                      }
-                    </div>
-                    <span class="qty-chip qty-chip--out mono">
-                      Saída: ${escapeHtml(formatNumber(saida))} ${escapeHtml(unit)}
-                    </span>
-                  </div>
-
-                  <div class="devolucao-row__controls">
-                    <div class="field" style="flex: 1; min-width: 150px;">
-                      <label class="field__label" for="dev-qty-${idx}">
-                        Quantidade Devolvida (${escapeHtml(unit)})
-                      </label>
-                      <input
-                        type="number"
-                        id="dev-qty-${idx}"
-                        class="input mono dev-qty-input"
-                        step="any"
-                        min="0"
-                        max="${saida}"
-                        value="${prevVolta}"
-                        required
-                      />
-                    </div>
-                    <div class="devolucao-row__status" data-dev-status></div>
-                  </div>
-                </div>
-              `;
-            })
-            .join('')}
-        </div>
-
-        <div class="field">
-          <label for="devolucao-obs" class="field__label">Observação da Devolução (opcional)</label>
-          <textarea
-            id="devolucao-obs"
-            class="input textarea"
-            rows="2"
-            placeholder="Ex: 2 pás ficaram na frente de obra / fita isolante totalmente consumida..."
-          >${escapeHtml(nota.devolucao_observacao || '')}</textarea>
+          <aside class="nota-split__right" aria-label="Foto e observações do item selecionado">
+            <div class="material-inspector" id="devolucao-inspector">
+              ${renderReadonlyMaterialInspectorHtml(
+                itens[0],
+                0,
+                matById.get(itens[0].material_id)
+              )}
+            </div>
+          </aside>
         </div>
 
         <div id="devolucao-feedback" class="form-feedback"></div>
 
-        <div class="modal__footer">
+        <div class="modal__footer nota-split__footer">
           <button type="button" class="btn btn--secondary" id="devolucao-cancel">Cancelar</button>
           <button type="submit" class="btn btn--success" id="devolucao-submit">
             Salvar Devolução
@@ -3596,6 +4147,24 @@ function openDevolucaoNotaModal(nota) {
     onMount(modal) {
       modal.querySelector('#devolucao-cancel').addEventListener('click', () => closeModal());
       const rows = Array.from(modal.querySelectorAll('.devolucao-row'));
+      const inspectorEl = modal.querySelector('#devolucao-inspector');
+
+      const selectDevRow = (row) => {
+        const idx = Number(row.dataset.devIdx);
+        const item = itens[idx];
+        if (!item || !inspectorEl) return;
+        rows.forEach((r) => r.classList.toggle('devolucao-row--active', r === row));
+        inspectorEl.innerHTML = renderReadonlyMaterialInspectorHtml(
+          item,
+          idx,
+          matById.get(item.material_id)
+        );
+      };
+
+      rows.forEach((row) => {
+        row.addEventListener('click', () => selectDevRow(row));
+        row.addEventListener('focusin', () => selectDevRow(row));
+      });
 
       const refreshStatuses = () => {
         rows.forEach((row) => {
@@ -4001,124 +4570,150 @@ function handleApagarNotaSaida(nota) {
 function openMaterialModal(existing = null) {
   const isEdit = Boolean(existing);
   const unidades = ['un', 'par', 'cx', 'kg', 'g', 'm', 'cm', 'L', 'mL', 'rl', 'pct', 'jg'];
+  const initialFotoUrl = existing && existing.foto_url ? existing.foto_url : null;
 
   openModal({
     title: isEdit ? 'Editar Material' : 'Novo Material',
     subtitle: isEdit
-      ? 'Altere os dados cadastrais do item. Para mudar o saldo, use Entrada ou Saída.'
+      ? 'Altere os dados cadastrais e a foto do item. Para mudar o saldo, use Entrada ou Saída.'
       : 'Cadastre um novo item no catálogo do almoxarifado.',
+    size: 'full',
     bodyHtml: `
-      <form id="mat-form" class="form-stack">
-        <div class="form-row">
-          <div class="field">
-            <label for="mat-codigo" class="field__label">Código / SKU</label>
-            <input
-              type="text"
-              id="mat-codigo"
-              class="input mono"
-              placeholder="Ex: EPI-001"
-              value="${escapeHtml(existing ? existing.codigo || '' : '')}"
-            />
-          </div>
-          <div class="field">
-            <label for="mat-categoria" class="field__label">Categoria</label>
-            <input
-              type="text"
-              id="mat-categoria"
-              class="input"
-              placeholder="Ex: EPI, Ferramentas, Elétrica"
-              value="${escapeHtml(existing ? existing.categoria || 'Geral' : '')}"
-            />
-          </div>
-        </div>
-
-        <div class="field">
-          <label for="mat-nome" class="field__label">Nome do Material *</label>
-          <input
-            type="text"
-            id="mat-nome"
-            class="input"
-            placeholder="Ex: Luva Pigmentada de Algodão"
-            value="${escapeHtml(existing ? existing.nome : '')}"
-            required
-          />
-        </div>
-
-        <div class="form-row form-row--3">
-          <div class="field">
-            <label for="mat-unidade" class="field__label">Unidade *</label>
-            <select id="mat-unidade" class="input">
-              ${unidades
-                .map(
-                  (u) => `
-                <option value="${u}" ${
-                    existing && existing.unidade === u ? 'selected' : ''
-                  }>${u}</option>
-              `
-                )
-                .join('')}
-            </select>
-          </div>
-
-          <div class="field">
-            <label for="mat-minimo" class="field__label">Estoque Mínimo</label>
-            <input
-              type="number"
-              id="mat-minimo"
-              class="input mono"
-              step="any"
-              min="0"
-              value="${existing ? Number(existing.estoque_minimo) : 0}"
-            />
-          </div>
-
-          ${
-            !isEdit
-              ? `
-            <div class="field">
-              <label for="mat-inicial" class="field__label">Estoque Inicial</label>
-              <input
-                type="number"
-                id="mat-inicial"
-                class="input mono"
-                step="any"
-                min="0"
-                value="0"
-              />
+      <form id="mat-form" class="form-stack fullscreen-form">
+        <div class="catalog-form-grid">
+          <div class="form-stack">
+            <div class="form-row">
+              <div class="field">
+                <label for="mat-codigo" class="field__label">Código / SKU</label>
+                <input
+                  type="text"
+                  id="mat-codigo"
+                  class="input mono"
+                  placeholder="Ex: MAT-001"
+                  value="${escapeHtml(existing ? existing.codigo || '' : '')}"
+                />
+              </div>
+              <div class="field">
+                <label for="mat-categoria" class="field__label">Categoria</label>
+                <input
+                  type="text"
+                  id="mat-categoria"
+                  class="input"
+                  placeholder="Ex: Ferramenta, Material, Elétrica"
+                  value="${escapeHtml(existing ? existing.categoria || 'Geral' : '')}"
+                />
+              </div>
             </div>
-          `
-              : `
+
             <div class="field">
-              <label class="field__label">Saldo Atual</label>
+              <label for="mat-nome" class="field__label">Nome do Material *</label>
               <input
                 type="text"
-                class="input mono"
-                value="${escapeHtml(formatNumber(existing.quantidade_atual))} ${escapeHtml(
-                  existing.unidade || 'un'
-                )}"
-                disabled
+                id="mat-nome"
+                class="input"
+                placeholder="Ex: Esmerilhadeira Angular 4.1/2"
+                value="${escapeHtml(existing ? existing.nome : '')}"
+                required
               />
             </div>
-          `
-          }
-        </div>
 
-        <div class="field">
-          <label for="mat-localizacao" class="field__label">Localização no Almoxarifado</label>
-          <input
-            type="text"
-            id="mat-localizacao"
-            class="input"
-            placeholder="Ex: Prateleira A2, Gaveta 4"
-            value="${escapeHtml(existing ? existing.localizacao || '' : '')}"
-          />
-        </div>
+            <div class="form-row form-row--3">
+              <div class="field">
+                <label for="mat-unidade" class="field__label">Unidade *</label>
+                <select id="mat-unidade" class="input">
+                  ${unidades
+                    .map(
+                      (u) => `
+                    <option value="${u}" ${
+                        existing && existing.unidade === u ? 'selected' : ''
+                      }>${u}</option>
+                  `
+                    )
+                    .join('')}
+                </select>
+              </div>
 
-        <div class="field">
-          <label for="mat-obs" class="field__label">Observação</label>
-          <textarea id="mat-obs" class="input textarea" rows="2" placeholder="Detalhes técnicos, CA, marca preferencial...">${escapeHtml(
-            existing ? existing.observacao || '' : ''
-          )}</textarea>
+              <div class="field">
+                <label for="mat-minimo" class="field__label">Estoque Mínimo</label>
+                <input
+                  type="number"
+                  id="mat-minimo"
+                  class="input mono"
+                  step="any"
+                  min="0"
+                  value="${existing ? Number(existing.estoque_minimo) : 0}"
+                />
+              </div>
+
+              ${
+                !isEdit
+                  ? `
+                <div class="field">
+                  <label for="mat-inicial" class="field__label">Estoque Inicial</label>
+                  <input
+                    type="number"
+                    id="mat-inicial"
+                    class="input mono"
+                    step="any"
+                    min="0"
+                    value="0"
+                  />
+                </div>
+              `
+                  : `
+                <div class="field">
+                  <label class="field__label">Saldo Atual</label>
+                  <input
+                    type="text"
+                    class="input mono"
+                    value="${escapeHtml(formatNumber(existing.quantidade_atual))} ${escapeHtml(
+                      existing.unidade || 'un'
+                    )}"
+                    disabled
+                  />
+                </div>
+              `
+              }
+            </div>
+
+            <div class="field">
+              <label for="mat-localizacao" class="field__label">Localização no Almoxarifado</label>
+              <input
+                type="text"
+                id="mat-localizacao"
+                class="input"
+                placeholder="Ex: Prateleira A2, Gaveta 4"
+                value="${escapeHtml(existing ? existing.localizacao || '' : '')}"
+              />
+            </div>
+
+            <div class="field">
+              <label for="mat-obs" class="field__label">Observação</label>
+              <textarea id="mat-obs" class="input textarea" rows="3" placeholder="Detalhes técnicos, voltagem, marca preferencial...">${escapeHtml(
+                existing ? existing.observacao || '' : ''
+              )}</textarea>
+            </div>
+          </div>
+
+          <div class="material-inspector">
+            <div class="material-inspector__section-head">
+              <span class="field__label">Foto do Material (opcional)</span>
+            </div>
+            <div class="material-inspector__photo-stage" id="mat-photo-stage"></div>
+            <div class="material-inspector__photo-actions">
+              <label class="btn btn--secondary btn--sm">
+                <span class="btn__icon">${ICONS.camera}</span>
+                <span id="mat-photo-btn-text">${initialFotoUrl ? 'Trocar Foto' : 'Selecionar Foto'}</span>
+                <input type="file" id="mat-photo-input" accept="image/*" hidden />
+              </label>
+              <button type="button" class="btn btn--ghost btn--sm" id="mat-photo-remove" style="display: ${
+                initialFotoUrl ? 'inline-flex' : 'none'
+              };">
+                Remover Foto
+              </button>
+            </div>
+            <span class="field__hint">Esta foto aparece automaticamente ao selecionar o material nas Notas de Saída.</span>
+          </div>
         </div>
 
         <div id="mat-feedback" class="form-feedback"></div>
@@ -4132,7 +4727,62 @@ function openMaterialModal(existing = null) {
       </form>
     `,
     onMount(modal) {
-      modal.querySelector('#mat-cancel').addEventListener('click', closeModal);
+      let currentFotoUrl = initialFotoUrl;
+      let pendingFile = null;
+      let pendingPreviewUrl = null;
+
+      const photoStage = modal.querySelector('#mat-photo-stage');
+      const photoInput = modal.querySelector('#mat-photo-input');
+      const photoBtnText = modal.querySelector('#mat-photo-btn-text');
+      const photoRemoveBtn = modal.querySelector('#mat-photo-remove');
+
+      const renderPhotoStage = () => {
+        const displayUrl = pendingPreviewUrl || currentFotoUrl;
+        if (displayUrl) {
+          photoStage.innerHTML = `
+            <a href="${escapeHtml(displayUrl)}" target="_blank" rel="noopener" class="material-inspector__photo-link">
+              <img src="${escapeHtml(displayUrl)}" alt="Foto do material" class="material-inspector__photo-img" />
+            </a>
+          `;
+          photoBtnText.textContent = 'Trocar Foto';
+          photoRemoveBtn.style.display = 'inline-flex';
+        } else {
+          photoStage.innerHTML = `
+            <div class="material-inspector__photo-empty">
+              <span class="material-inspector__photo-icon">${ICONS.camera}</span>
+              <strong>Sem foto cadastrada</strong>
+              <span>Toque abaixo para escolher uma foto da galeria ou câmera.</span>
+            </div>
+          `;
+          photoBtnText.textContent = 'Selecionar Foto';
+          photoRemoveBtn.style.display = 'none';
+        }
+      };
+      renderPhotoStage();
+
+      photoInput.addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        if (pendingPreviewUrl) URL.revokeObjectURL(pendingPreviewUrl);
+        pendingFile = file;
+        pendingPreviewUrl = URL.createObjectURL(file);
+        photoInput.value = '';
+        renderPhotoStage();
+      });
+
+      photoRemoveBtn.addEventListener('click', () => {
+        if (pendingPreviewUrl) URL.revokeObjectURL(pendingPreviewUrl);
+        pendingFile = null;
+        pendingPreviewUrl = null;
+        currentFotoUrl = null;
+        renderPhotoStage();
+      });
+
+      modal.querySelector('#mat-cancel').addEventListener('click', () => {
+        if (pendingPreviewUrl) URL.revokeObjectURL(pendingPreviewUrl);
+        closeModal();
+      });
+
       modal.querySelector('#mat-form').addEventListener('submit', async (e) => {
         e.preventDefault();
         const feedback = modal.querySelector('#mat-feedback');
@@ -4141,9 +4791,19 @@ function openMaterialModal(existing = null) {
         feedback.textContent = '';
 
         submit.disabled = true;
-        submit.textContent = 'Salvando...';
+        submit.textContent = pendingFile ? 'Enviando foto...' : 'Salvando...';
 
         try {
+          let finalFotoUrl = currentFotoUrl;
+          if (pendingFile) {
+            finalFotoUrl = await uploadNotaFoto(
+              existing ? existing.id : 'novo',
+              pendingFile,
+              'catalogo-material'
+            );
+          }
+
+          submit.textContent = 'Salvando...';
           const inicialEl = modal.querySelector('#mat-inicial');
           await saveMaterial(
             {
@@ -4155,9 +4815,11 @@ function openMaterialModal(existing = null) {
               estoque_inicial: inicialEl ? inicialEl.value : 0,
               localizacao: modal.querySelector('#mat-localizacao').value,
               observacao: modal.querySelector('#mat-obs').value,
+              foto_url: finalFotoUrl,
             },
             existing ? existing.id : null
           );
+          if (pendingPreviewUrl) URL.revokeObjectURL(pendingPreviewUrl);
           closeModal();
           showToast(
             isEdit ? 'Material atualizado!' : 'Material cadastrado com sucesso!',
@@ -4229,8 +4891,9 @@ function openFuncionarioModal(existing = null) {
   openModal({
     title: isEdit ? 'Editar Colaborador' : 'Novo Colaborador',
     subtitle: 'Colaboradores ativos aparecem disponíveis na seleção ao registrar uma Saída.',
+    size: 'full',
     bodyHtml: `
-      <form id="func-form" class="form-stack">
+      <form id="func-form" class="form-stack fullscreen-form">
         <div class="field">
           <label for="func-nome" class="field__label">Nome Completo *</label>
           <input

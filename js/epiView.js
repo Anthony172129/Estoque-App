@@ -15,6 +15,7 @@ import {
   apagarNotaSaidaEpi,
   uploadNotaFoto,
   uploadMultiplasFotos,
+  updateCatalogFoto,
   atualizarAssinaturaNota,
 } from './dataService.js';
 import {
@@ -125,6 +126,15 @@ export function renderEpiView(container, ctx, slideDirection = null) {
           <div class="demo-banner__text">
             <span class="demo-banner__dot"></span>
             <span>Execute o SQL <code>supabase/migration_sms_precos_fotos.sql</code> no Supabase para salvar preços, histórico de gastos e múltiplas fotos nas entradas.</span>
+          </div>
+        </div>
+      `
+          : !state.epiItemFotoObsReady
+          ? `
+        <div class="demo-banner" style="border-radius: var(--radius-md); border: 1px solid var(--border);">
+          <div class="demo-banner__text">
+            <span class="demo-banner__dot"></span>
+            <span>Execute o SQL <code>supabase/migration_foto_material_item_obs.sql</code> no Supabase para salvar Foto do EPI e Observações por item nas notas.</span>
           </div>
         </div>
       `
@@ -1436,111 +1446,140 @@ function renderGastosMarkup(state) {
 function openEpiModal(existing, ctx) {
   const isEdit = Boolean(existing);
   const unidades = ['un', 'par', 'cx', 'pct', 'jg'];
+  const initialFotoUrl = existing && existing.foto_url ? existing.foto_url : null;
 
   openModal({
     title: isEdit ? 'Editar EPI' : 'Novo EPI',
+    subtitle: isEdit
+      ? 'Altere os dados cadastrais, preço ou foto do EPI.'
+      : 'Cadastre um novo equipamento de proteção no catálogo de SMS.',
+    size: 'full',
     bodyHtml: `
-      <form id="epi-form" class="form-stack">
-        <div class="form-row">
-          <div class="field">
-            <label for="epi-ca" class="field__label">CA (Certificado de Aprovação)</label>
-            <input type="text" id="epi-ca" class="input mono" placeholder="Ex: CA 31469" value="${escapeHtml(
-              existing ? existing.ca || '' : ''
-            )}" />
-          </div>
-          <div class="field">
-            <label for="epi-codigo" class="field__label">Código Interno</label>
-            <input type="text" id="epi-codigo" class="input mono" placeholder="Ex: EPI-001" value="${escapeHtml(
-              existing ? existing.codigo || '' : ''
-            )}" />
-          </div>
-        </div>
+      <form id="epi-form" class="form-stack fullscreen-form">
+        <div class="catalog-form-grid">
+          <div class="form-stack">
+            <div class="form-row">
+              <div class="field">
+                <label for="epi-ca" class="field__label">CA (Certificado de Aprovação)</label>
+                <input type="text" id="epi-ca" class="input mono" placeholder="Ex: CA 31469" value="${escapeHtml(
+                  existing ? existing.ca || '' : ''
+                )}" />
+              </div>
+              <div class="field">
+                <label for="epi-codigo" class="field__label">Código Interno</label>
+                <input type="text" id="epi-codigo" class="input mono" placeholder="Ex: EPI-001" value="${escapeHtml(
+                  existing ? existing.codigo || '' : ''
+                )}" />
+              </div>
+            </div>
 
-        <div class="form-row">
-          <div class="field">
-            <label for="epi-nome" class="field__label">Nome do EPI *</label>
-            <input type="text" id="epi-nome" class="input" placeholder="Ex: Capacete de Segurança" value="${escapeHtml(
-              existing ? existing.nome : ''
-            )}" required />
-          </div>
-          <div class="field">
-            <label for="epi-tamanho" class="field__label">Tamanho / Modelo</label>
-            <input type="text" id="epi-tamanho" class="input" placeholder="Ex: G, 42, Único" value="${escapeHtml(
-              existing ? existing.tamanho || '' : ''
-            )}" />
-          </div>
-        </div>
+            <div class="form-row">
+              <div class="field">
+                <label for="epi-nome" class="field__label">Nome do EPI *</label>
+                <input type="text" id="epi-nome" class="input" placeholder="Ex: Capacete de Segurança" value="${escapeHtml(
+                  existing ? existing.nome : ''
+                )}" required />
+              </div>
+              <div class="field">
+                <label for="epi-tamanho" class="field__label">Tamanho / Modelo</label>
+                <input type="text" id="epi-tamanho" class="input" placeholder="Ex: G, 42, Único" value="${escapeHtml(
+                  existing ? existing.tamanho || '' : ''
+                )}" />
+              </div>
+            </div>
 
-        <div class="form-row form-row--3">
-          <div class="field">
-            <label for="epi-unidade" class="field__label">Unidade *</label>
-            <select id="epi-unidade" class="input">
-              ${unidades
-                .map(
-                  (u) =>
-                    `<option value="${u}" ${
-                      existing && existing.unidade === u ? 'selected' : ''
-                    }>${u}</option>`
-                )
-                .join('')}
-            </select>
-          </div>
-          <div class="field">
-            <label for="epi-valor" class="field__label">Valor Unitário (R$)</label>
-            <input type="number" id="epi-valor" class="input mono" step="0.01" min="0" placeholder="0,00" value="${
-              existing && Number(existing.valor_unitario) > 0
-                ? Number(existing.valor_unitario).toFixed(2)
+            <div class="form-row form-row--3">
+              <div class="field">
+                <label for="epi-unidade" class="field__label">Unidade *</label>
+                <select id="epi-unidade" class="input">
+                  ${unidades
+                    .map(
+                      (u) =>
+                        `<option value="${u}" ${
+                          existing && existing.unidade === u ? 'selected' : ''
+                        }>${u}</option>`
+                    )
+                    .join('')}
+                </select>
+              </div>
+              <div class="field">
+                <label for="epi-valor" class="field__label">Valor Unitário (R$)</label>
+                <input type="number" id="epi-valor" class="input mono" step="0.01" min="0" placeholder="0,00" value="${
+                  existing && Number(existing.valor_unitario) > 0
+                    ? Number(existing.valor_unitario).toFixed(2)
+                    : ''
+                }" />
+              </div>
+              <div class="field">
+                <label for="epi-minimo" class="field__label">Estoque Mínimo</label>
+                <input type="number" id="epi-minimo" class="input mono" step="any" min="0" value="${
+                  existing ? Number(existing.estoque_minimo) : 0
+                }" />
+              </div>
+            </div>
+
+            <div class="form-row">
+              ${
+                !isEdit
+                  ? `
+                <div class="field">
+                  <label for="epi-inicial" class="field__label">Estoque Inicial</label>
+                  <input type="number" id="epi-inicial" class="input mono" step="any" min="0" value="0" />
+                </div>
+              `
+                  : `
+                <div class="field">
+                  <label class="field__label">Saldo Atual</label>
+                  <input type="text" class="input mono" value="${escapeHtml(
+                    formatNumber(existing.quantidade_atual)
+                  )} ${escapeHtml(existing.unidade || 'un')}" disabled />
+                </div>
+              `
+              }
+              <div class="field">
+                <label for="epi-local" class="field__label">Localização</label>
+                <input type="text" id="epi-local" class="input" placeholder="Ex: Armário EPI 1" value="${escapeHtml(
+                  existing ? existing.localizacao || '' : ''
+                )}" />
+              </div>
+            </div>
+
+            ${
+              !isEdit
+                ? `<div id="epi-inicial-total" class="calc-total-bar" style="display: none;">
+                    <span>Investimento inicial estimado</span>
+                    <strong class="mono" id="epi-inicial-total-val">R$ 0,00</strong>
+                  </div>`
                 : ''
-            }" />
-          </div>
-          <div class="field">
-            <label for="epi-minimo" class="field__label">Estoque Mínimo</label>
-            <input type="number" id="epi-minimo" class="input mono" step="any" min="0" value="${
-              existing ? Number(existing.estoque_minimo) : 0
-            }" />
-          </div>
-        </div>
+            }
 
-        <div class="form-row">
-          ${
-            !isEdit
-              ? `
             <div class="field">
-              <label for="epi-inicial" class="field__label">Estoque Inicial</label>
-              <input type="number" id="epi-inicial" class="input mono" step="any" min="0" value="0" />
+              <label for="epi-obs" class="field__label">Observação</label>
+              <textarea id="epi-obs" class="input textarea" rows="3">${escapeHtml(
+                existing ? existing.observacao || '' : ''
+              )}</textarea>
             </div>
-          `
-              : `
-            <div class="field">
-              <label class="field__label">Saldo Atual</label>
-              <input type="text" class="input mono" value="${escapeHtml(
-                formatNumber(existing.quantidade_atual)
-              )} ${escapeHtml(existing.unidade || 'un')}" disabled />
-            </div>
-          `
-          }
-          <div class="field">
-            <label for="epi-local" class="field__label">Localização</label>
-            <input type="text" id="epi-local" class="input" placeholder="Ex: Armário EPI 1" value="${escapeHtml(
-              existing ? existing.localizacao || '' : ''
-            )}" />
           </div>
-        </div>
 
-        ${
-          !isEdit
-            ? `<div id="epi-inicial-total" class="calc-total-bar" style="display: none;">
-                <span>Investimento inicial estimado</span>
-                <strong class="mono" id="epi-inicial-total-val">R$ 0,00</strong>
-              </div>`
-            : ''
-        }
-
-        <div class="field">
-          <label for="epi-obs" class="field__label">Observação</label>
-          <textarea id="epi-obs" class="input textarea" rows="2">${escapeHtml(
-            existing ? existing.observacao || '' : ''
-          )}</textarea>
+          <div class="material-inspector">
+            <div class="material-inspector__section-head">
+              <span class="field__label">Foto do EPI (opcional)</span>
+            </div>
+            <div class="material-inspector__photo-stage" id="epi-photo-stage"></div>
+            <div class="material-inspector__photo-actions">
+              <label class="btn btn--secondary btn--sm">
+                <span class="btn__icon">${ICONS.camera}</span>
+                <span id="epi-photo-btn-text">${initialFotoUrl ? 'Trocar Foto' : 'Selecionar Foto'}</span>
+                <input type="file" id="epi-photo-input" accept="image/*" hidden />
+              </label>
+              <button type="button" class="btn btn--ghost btn--sm" id="epi-photo-remove" style="display: ${
+                initialFotoUrl ? 'inline-flex' : 'none'
+              };">
+                Remover Foto
+              </button>
+            </div>
+            <span class="field__hint">Esta foto aparece automaticamente ao selecionar o EPI nas Saídas de SMS.</span>
+          </div>
         </div>
 
         <div id="epi-feedback" class="form-feedback"></div>
@@ -1553,7 +1592,61 @@ function openEpiModal(existing, ctx) {
       </form>
     `,
     onMount(modal) {
-      modal.querySelector('#epi-cancel').addEventListener('click', () => closeModal());
+      let currentFotoUrl = initialFotoUrl;
+      let pendingFile = null;
+      let pendingPreviewUrl = null;
+
+      const photoStage = modal.querySelector('#epi-photo-stage');
+      const photoInput = modal.querySelector('#epi-photo-input');
+      const photoBtnText = modal.querySelector('#epi-photo-btn-text');
+      const photoRemoveBtn = modal.querySelector('#epi-photo-remove');
+
+      const renderPhotoStage = () => {
+        const displayUrl = pendingPreviewUrl || currentFotoUrl;
+        if (displayUrl) {
+          photoStage.innerHTML = `
+            <a href="${escapeHtml(displayUrl)}" target="_blank" rel="noopener" class="material-inspector__photo-link">
+              <img src="${escapeHtml(displayUrl)}" alt="Foto do EPI" class="material-inspector__photo-img" />
+            </a>
+          `;
+          photoBtnText.textContent = 'Trocar Foto';
+          photoRemoveBtn.style.display = 'inline-flex';
+        } else {
+          photoStage.innerHTML = `
+            <div class="material-inspector__photo-empty">
+              <span class="material-inspector__photo-icon">${ICONS.camera}</span>
+              <strong>Sem foto cadastrada</strong>
+              <span>Toque abaixo para escolher uma foto da galeria ou câmera.</span>
+            </div>
+          `;
+          photoBtnText.textContent = 'Selecionar Foto';
+          photoRemoveBtn.style.display = 'none';
+        }
+      };
+      renderPhotoStage();
+
+      photoInput.addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        if (pendingPreviewUrl) URL.revokeObjectURL(pendingPreviewUrl);
+        pendingFile = file;
+        pendingPreviewUrl = URL.createObjectURL(file);
+        photoInput.value = '';
+        renderPhotoStage();
+      });
+
+      photoRemoveBtn.addEventListener('click', () => {
+        if (pendingPreviewUrl) URL.revokeObjectURL(pendingPreviewUrl);
+        pendingFile = null;
+        pendingPreviewUrl = null;
+        currentFotoUrl = null;
+        renderPhotoStage();
+      });
+
+      modal.querySelector('#epi-cancel').addEventListener('click', () => {
+        if (pendingPreviewUrl) URL.revokeObjectURL(pendingPreviewUrl);
+        closeModal();
+      });
 
       if (!isEdit) {
         const valorEl = modal.querySelector('#epi-valor');
@@ -1581,8 +1674,17 @@ function openEpiModal(existing, ctx) {
         fb.className = 'form-feedback';
         fb.textContent = '';
         btn.disabled = true;
-        btn.textContent = 'Salvando...';
+        btn.textContent = pendingFile ? 'Enviando foto...' : 'Salvando...';
         try {
+          let finalFotoUrl = currentFotoUrl;
+          if (pendingFile) {
+            finalFotoUrl = await uploadNotaFoto(
+              existing ? existing.id : 'novo',
+              pendingFile,
+              'catalogo-epi'
+            );
+          }
+          btn.textContent = 'Salvando...';
           const inicialEl = modal.querySelector('#epi-inicial');
           await saveEpi(
             {
@@ -1596,9 +1698,11 @@ function openEpiModal(existing, ctx) {
               estoque_inicial: inicialEl ? inicialEl.value : 0,
               localizacao: modal.querySelector('#epi-local').value,
               observacao: modal.querySelector('#epi-obs').value,
+              foto_url: finalFotoUrl,
             },
             existing ? existing.id : null
           );
+          if (pendingPreviewUrl) URL.revokeObjectURL(pendingPreviewUrl);
           closeModal();
           showToast(isEdit ? 'EPI atualizado!' : 'EPI cadastrado no catálogo!', 'success');
           await ctx.onRefresh(true);
@@ -1629,8 +1733,10 @@ function openEntradaEpiModal(preselectedEpiId, ctx) {
 
   openModal({
     title: 'Registrar Entrada de EPI',
+    subtitle: 'O saldo e o histórico de gastos de SMS serão atualizados automaticamente.',
+    size: 'full',
     bodyHtml: `
-      <form id="epi-ent-form" class="form-stack">
+      <form id="epi-ent-form" class="form-stack fullscreen-form">
         <div class="field">
           <label for="epi-ent-item" class="field__label">EPI *</label>
           <select id="epi-ent-item" class="input" required>
@@ -1885,9 +1991,10 @@ function openEpiKitModal(existing, ctx) {
 
   openModal({
     title: isEdit ? 'Editar Kit de EPI' : 'Novo Kit de EPI',
-    size: 'lg',
+    subtitle: 'Monte um modelo pronto com os EPIs que costumam ser entregues juntos.',
+    size: 'full',
     bodyHtml: `
-      <form id="kit-form" class="form-stack">
+      <form id="kit-form" class="form-stack fullscreen-form">
         <div class="field">
           <label for="kit-nome" class="field__label">Nome do Kit *</label>
           <input type="text" id="kit-nome" class="input" placeholder="Ex: Kit Admissão - Obra" value="${escapeHtml(
@@ -2106,84 +2213,137 @@ function openSaidaEpiFormModal(
       : preselectedKit
       ? `Saída de EPI — ${preselectedKit.nome}`
       : 'Registrar Saída de EPI',
-    size: 'lg',
+    subtitle: 'Adicione os EPIs à esquerda e confira ou anexe foto e observações de cada item à direita.',
+    size: 'full',
     bodyHtml: `
-      <form id="epi-saida-form" class="form-stack">
-        <div class="form-row">
-          <div class="field">
-            <label for="es-func" class="field__label">Colaborador *</label>
-            <select id="es-func" class="input" required>
-              <option value="">Selecione quem recebeu...</option>
-              ${funcionarios
-                .map(
-                  (f) => `
-                <option value="${escapeHtml(f.id)}" ${
-                    isEdit && existingNota.funcionario_id === f.id ? 'selected' : ''
-                  }>
-                  ${escapeHtml(f.nome)}${f.cargo ? ` (${escapeHtml(f.cargo)})` : ''}
-                </option>
-              `
-                )
-                .join('')}
-            </select>
-          </div>
-          <div class="field">
-            <label for="es-data" class="field__label">Data / Hora</label>
-            <input type="datetime-local" id="es-data" class="input" value="${escapeHtml(
-              isEdit
-                ? toLocalDateTimeInput(new Date(existingNota.data_saida))
-                : toLocalDateTimeInput()
-            )}" required />
-          </div>
-        </div>
+      <form id="epi-saida-form" class="nota-split-form">
+        <div class="nota-split-layout">
+          <div class="nota-split__left">
+            <div class="form-row">
+              <div class="field">
+                <label for="es-func" class="field__label">Colaborador *</label>
+                <select id="es-func" class="input" required>
+                  <option value="">Selecione quem recebeu...</option>
+                  ${funcionarios
+                    .map(
+                      (f) => `
+                    <option value="${escapeHtml(f.id)}" ${
+                        isEdit && existingNota.funcionario_id === f.id ? 'selected' : ''
+                      }>
+                      ${escapeHtml(f.nome)}${f.cargo ? ` (${escapeHtml(f.cargo)})` : ''}
+                    </option>
+                  `
+                    )
+                    .join('')}
+                </select>
+              </div>
+              <div class="field">
+                <label for="es-data" class="field__label">Data / Hora</label>
+                <input type="datetime-local" id="es-data" class="input" value="${escapeHtml(
+                  isEdit
+                    ? toLocalDateTimeInput(new Date(existingNota.data_saida))
+                    : toLocalDateTimeInput()
+                )}" required />
+              </div>
+            </div>
 
-        ${
-          !isEdit && kits.length > 0
-            ? `
-          <div class="field">
-            <label for="es-kit-load" class="field__label">Carregar Kit pré-pronto (opcional)</label>
-            <select id="es-kit-load" class="input">
-              <option value="">Selecionar manualmente...</option>
-              ${kits
-                .map(
-                  (k) => `
-                <option value="${escapeHtml(k.id)}" ${
-                    preselectedKit && preselectedKit.id === k.id ? 'selected' : ''
-                  }>${escapeHtml(k.nome)} (${(k.itens || []).length} EPIs)</option>
-              `
-                )
-                .join('')}
-            </select>
-          </div>
-        `
-            : ''
-        }
+            ${
+              !isEdit && kits.length > 0
+                ? `
+              <div class="field">
+                <label for="es-kit-load" class="field__label">Carregar Kit pré-pronto (opcional)</label>
+                <select id="es-kit-load" class="input">
+                  <option value="">Selecionar manualmente...</option>
+                  ${kits
+                    .map(
+                      (k) => `
+                    <option value="${escapeHtml(k.id)}" ${
+                        preselectedKit && preselectedKit.id === k.id ? 'selected' : ''
+                      }>${escapeHtml(k.nome)} (${(k.itens || []).length} EPIs)</option>
+                  `
+                    )
+                    .join('')}
+                </select>
+              </div>
+            `
+                : ''
+            }
 
-        <div class="saida-items">
-          <div class="saida-items__head">
-            <span class="field__label">EPIs da Saída *</span>
-            <span class="saida-items__count" id="es-count">1 EPI</span>
-          </div>
-          <div class="saida-items__list" id="es-list"></div>
-          <button type="button" class="btn btn--secondary btn--add-item" id="es-add-item">
-            <span class="btn__icon">${ICONS.plus}</span>
-            <span>Adicionar outro EPI</span>
-          </button>
-        </div>
+            <div class="saida-items">
+              <div class="saida-items__head">
+                <span class="field__label">EPIs da Saída *</span>
+                <span class="saida-items__count" id="es-count">1 EPI</span>
+              </div>
+              <div class="saida-items__list" id="es-list"></div>
+              <button type="button" class="btn btn--secondary btn--add-item" id="es-add-item">
+                <span class="btn__icon">${ICONS.plus}</span>
+                <span>Adicionar outro EPI</span>
+              </button>
+            </div>
 
-        <div class="field">
-          <label for="es-obs" class="field__label">Motivo / Observação</label>
-          <textarea id="es-obs" class="input textarea" rows="2" placeholder="Ex: Admissão, substituição por desgaste...">${escapeHtml(
-            isEdit
-              ? existingNota.observacao || ''
-              : preselectedKit
-              ? `Entrega do ${preselectedKit.nome}`
-              : ''
-          )}</textarea>
+            <div class="field">
+              <label for="es-obs" class="field__label">Motivo / Observação Geral da Nota</label>
+              <textarea id="es-obs" class="input textarea" rows="2" placeholder="Ex: Admissão, substituição por desgaste...">${escapeHtml(
+                isEdit
+                  ? existingNota.observacao || ''
+                  : preselectedKit
+                  ? `Entrega do ${preselectedKit.nome}`
+                  : ''
+              )}</textarea>
+            </div>
+          </div>
+
+          <aside class="nota-split__right" aria-label="Foto e observações do EPI selecionado">
+            <div class="material-inspector" id="es-inspector">
+              <div class="material-inspector__head">
+                <div>
+                  <span class="material-inspector__eyebrow" id="es-insp-eyebrow">Item #1 selecionado</span>
+                  <h3 class="material-inspector__title" id="es-insp-title">Selecione um EPI</h3>
+                </div>
+                <span class="tag" id="es-insp-ca" style="display: none;"></span>
+              </div>
+
+              <div class="material-inspector__meta" id="es-insp-meta" style="display: none;"></div>
+
+              <div class="material-inspector__section">
+                <div class="material-inspector__section-head">
+                  <span class="field__label">Foto do EPI</span>
+                  <span class="status-pill status-pill--muted" id="es-insp-photo-source" style="display: none;"></span>
+                </div>
+                <div class="material-inspector__photo-stage" id="es-insp-photo-stage"></div>
+                <div class="material-inspector__photo-actions">
+                  <label class="btn btn--secondary btn--sm">
+                    <span class="btn__icon">${ICONS.camera}</span>
+                    <span id="es-insp-photo-btn-text">Adicionar Foto</span>
+                    <input type="file" id="es-insp-photo-input" accept="image/*" hidden />
+                  </label>
+                  <button type="button" class="btn btn--ghost btn--sm" id="es-insp-photo-remove" style="display: none;">
+                    Remover Foto
+                  </button>
+                </div>
+                <label class="checkbox-inline" id="es-insp-catalog-wrap" style="display: none;">
+                  <input type="checkbox" id="es-insp-save-catalog" />
+                  <span>Salvar também como foto padrão deste EPI no Catálogo</span>
+                </label>
+              </div>
+
+              <div class="material-inspector__catalog-obs" id="es-insp-catalog-obs" style="display: none;"></div>
+
+              <div class="material-inspector__section material-inspector__section--grow">
+                <label for="es-insp-item-obs" class="field__label">Observações quanto ao EPI</label>
+                <textarea
+                  id="es-insp-item-obs"
+                  class="input textarea material-inspector__textarea"
+                  rows="4"
+                  placeholder="Ex: Numeração entregue, estado de conservação, validade do CA, substituição..."
+                ></textarea>
+              </div>
+            </div>
+          </aside>
         </div>
 
         <div id="es-fb" class="form-feedback"></div>
-        <div class="modal__footer">
+        <div class="modal__footer nota-split__footer">
           <button type="button" class="btn btn--secondary" id="es-cancel">Cancelar</button>
           <button type="submit" class="btn btn--primary" id="es-submit">${
             isEdit ? 'Salvar Alterações' : 'Confirmar Saída de EPI'
@@ -2192,10 +2352,142 @@ function openSaidaEpiFormModal(
       </form>
     `,
     onMount(modal) {
-      modal.querySelector('#es-cancel').addEventListener('click', () => closeModal());
+      let rowSeq = 0;
+      const rowMeta = new Map();
+      let activeRowId = null;
+
+      const revokeAllPreviews = () => {
+        rowMeta.forEach((meta) => {
+          if (meta.pendingPreviewUrl) URL.revokeObjectURL(meta.pendingPreviewUrl);
+        });
+      };
+
+      modal.querySelector('#es-cancel').addEventListener('click', () => {
+        revokeAllPreviews();
+        closeModal();
+      });
+
       const listEl = modal.querySelector('#es-list');
       const countEl = modal.querySelector('#es-count');
       const submitBtn = modal.querySelector('#es-submit');
+
+      const inspEyebrow = modal.querySelector('#es-insp-eyebrow');
+      const inspTitle = modal.querySelector('#es-insp-title');
+      const inspCa = modal.querySelector('#es-insp-ca');
+      const inspMeta = modal.querySelector('#es-insp-meta');
+      const inspPhotoStage = modal.querySelector('#es-insp-photo-stage');
+      const inspPhotoSource = modal.querySelector('#es-insp-photo-source');
+      const inspPhotoInput = modal.querySelector('#es-insp-photo-input');
+      const inspPhotoBtnText = modal.querySelector('#es-insp-photo-btn-text');
+      const inspPhotoRemove = modal.querySelector('#es-insp-photo-remove');
+      const inspCatalogWrap = modal.querySelector('#es-insp-catalog-wrap');
+      const inspSaveCatalog = modal.querySelector('#es-insp-save-catalog');
+      const inspCatalogObs = modal.querySelector('#es-insp-catalog-obs');
+      const inspItemObs = modal.querySelector('#es-insp-item-obs');
+
+      const getActiveRowEl = () =>
+        activeRowId
+          ? listEl.querySelector(`.saida-item-row[data-row-id="${activeRowId}"]`)
+          : null;
+
+      const renderInspector = () => {
+        const rows = Array.from(listEl.querySelectorAll('.saida-item-row'));
+        if (rows.length === 0) return;
+
+        let activeRow = getActiveRowEl();
+        if (!activeRow) {
+          activeRow = rows[0];
+          activeRowId = activeRow.dataset.rowId;
+        }
+        rows.forEach((r) =>
+          r.classList.toggle('saida-item-row--active', r.dataset.rowId === activeRowId)
+        );
+
+        const rowIndex = rows.indexOf(activeRow);
+        const epiId = activeRow.querySelector('.saida-item-material').value;
+        const epi = epiById.get(epiId) || null;
+        const meta = rowMeta.get(activeRowId) || {
+          observacao: '',
+          foto_url: null,
+          pendingFile: null,
+          pendingPreviewUrl: null,
+          saveAsCatalogFoto: false,
+        };
+
+        inspEyebrow.textContent = `Item #${rowIndex + 1} selecionado`;
+        if (epi) {
+          inspTitle.textContent = `${epi.nome}${epi.tamanho ? ` (${epi.tamanho})` : ''}`;
+          if (epi.ca) {
+            inspCa.textContent = epi.ca;
+            inspCa.style.display = 'inline-flex';
+          } else {
+            inspCa.style.display = 'none';
+          }
+          const chips = [
+            epi.codigo ? `Código: ${epi.codigo}` : null,
+            `Disponível: ${formatNumber(getMax(epi.id))} ${epi.unidade || 'un'}`,
+            epi.localizacao ? `Local: ${epi.localizacao}` : null,
+          ].filter(Boolean);
+          inspMeta.innerHTML = chips
+            .map((c) => `<span class="material-inspector__chip">${escapeHtml(c)}</span>`)
+            .join('');
+          inspMeta.style.display = 'flex';
+        } else {
+          inspTitle.textContent = 'Selecione um EPI à esquerda';
+          inspCa.style.display = 'none';
+          inspMeta.style.display = 'none';
+        }
+
+        const itemPhoto = meta.pendingPreviewUrl || meta.foto_url || null;
+        const catalogPhoto = epi && epi.foto_url ? epi.foto_url : null;
+        const displayPhoto = itemPhoto || catalogPhoto;
+
+        if (displayPhoto) {
+          inspPhotoStage.innerHTML = `
+            <a href="${escapeHtml(displayPhoto)}" target="_blank" rel="noopener" class="material-inspector__photo-link">
+              <img src="${escapeHtml(displayPhoto)}" alt="Foto do EPI" class="material-inspector__photo-img" />
+            </a>
+          `;
+          inspPhotoSource.textContent = itemPhoto ? 'Foto deste item' : 'Foto do catálogo';
+          inspPhotoSource.className = itemPhoto
+            ? 'status-pill status-pill--ok'
+            : 'status-pill status-pill--info';
+          inspPhotoSource.style.display = 'inline-flex';
+          inspPhotoBtnText.textContent = 'Trocar Foto';
+        } else {
+          inspPhotoStage.innerHTML = `
+            <div class="material-inspector__photo-empty">
+              <span class="material-inspector__photo-icon">${ICONS.camera}</span>
+              <strong>${epi ? 'EPI sem foto cadastrada' : 'Nenhuma foto selecionada'}</strong>
+              <span>Toque em "Adicionar Foto" para anexar uma imagem do EPI ou da entrega.</span>
+            </div>
+          `;
+          inspPhotoSource.style.display = 'none';
+          inspPhotoBtnText.textContent = 'Adicionar Foto';
+        }
+
+        inspPhotoRemove.style.display = itemPhoto ? 'inline-flex' : 'none';
+        if (meta.pendingFile && epi) {
+          inspCatalogWrap.style.display = 'flex';
+          inspSaveCatalog.checked = Boolean(meta.saveAsCatalogFoto);
+        } else {
+          inspCatalogWrap.style.display = 'none';
+        }
+
+        if (epi && epi.observacao) {
+          inspCatalogObs.innerHTML = `
+            <span class="receipt__meta-label">Observação do cadastro do EPI</span>
+            <p>${escapeHtml(epi.observacao)}</p>
+          `;
+          inspCatalogObs.style.display = 'block';
+        } else {
+          inspCatalogObs.style.display = 'none';
+        }
+
+        if (inspItemObs.value !== (meta.observacao || '')) {
+          inspItemObs.value = meta.observacao || '';
+        }
+      };
 
       const updateValidation = () => {
         const rows = Array.from(listEl.querySelectorAll('.saida-item-row'));
@@ -2211,7 +2503,23 @@ function openSaidaEpiFormModal(
           r.querySelector('.saida-item-row__remove').disabled = rows.length <= 1;
           const id = r.querySelector('.saida-item-material').value;
           const hint = r.querySelector('.saida-item-row__hint');
+          const badgesEl = r.querySelector('.saida-item-row__badges');
           const epi = epiById.get(id);
+          const meta = rowMeta.get(r.dataset.rowId) || {};
+
+          if (badgesEl) {
+            const pills = [];
+            if (meta.pendingPreviewUrl || meta.foto_url) {
+              pills.push('<span class="item-mini-badge item-mini-badge--photo">Foto</span>');
+            } else if (epi && epi.foto_url) {
+              pills.push('<span class="item-mini-badge">Foto cat.</span>');
+            }
+            if (meta.observacao && meta.observacao.trim()) {
+              pills.push('<span class="item-mini-badge item-mini-badge--obs">Obs.</span>');
+            }
+            badgesEl.innerHTML = pills.join('');
+          }
+
           if (!epi) {
             hint.textContent = '';
             hint.className = 'saida-item-row__hint';
@@ -2229,11 +2537,80 @@ function openSaidaEpiFormModal(
             hint.className = 'saida-item-row__hint';
           }
         });
+
+        renderInspector();
       };
 
-      const addRow = (epiId = '', qty = '1') => {
+      const setActiveRow = (id) => {
+        if (!id) return;
+        activeRowId = id;
+        renderInspector();
+      };
+
+      inspItemObs.addEventListener('input', () => {
+        if (!activeRowId) return;
+        const meta = rowMeta.get(activeRowId);
+        if (!meta) return;
+        meta.observacao = inspItemObs.value;
+        updateValidation();
+      });
+
+      inspPhotoInput.addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file || !activeRowId) return;
+        const meta = rowMeta.get(activeRowId);
+        if (!meta) return;
+        if (meta.pendingPreviewUrl) URL.revokeObjectURL(meta.pendingPreviewUrl);
+        meta.pendingFile = file;
+        meta.pendingPreviewUrl = URL.createObjectURL(file);
+
+        const activeRow = getActiveRowEl();
+        const epiId = activeRow ? activeRow.querySelector('.saida-item-material').value : '';
+        const epi = epiById.get(epiId);
+        meta.saveAsCatalogFoto = Boolean(epi && !epi.foto_url);
+
+        inspPhotoInput.value = '';
+        updateValidation();
+      });
+
+      inspPhotoRemove.addEventListener('click', () => {
+        if (!activeRowId) return;
+        const meta = rowMeta.get(activeRowId);
+        if (!meta) return;
+        if (meta.pendingPreviewUrl) URL.revokeObjectURL(meta.pendingPreviewUrl);
+        meta.pendingFile = null;
+        meta.pendingPreviewUrl = null;
+        meta.foto_url = null;
+        meta.saveAsCatalogFoto = false;
+        updateValidation();
+      });
+
+      inspSaveCatalog.addEventListener('change', () => {
+        if (!activeRowId) return;
+        const meta = rowMeta.get(activeRowId);
+        if (meta) meta.saveAsCatalogFoto = inspSaveCatalog.checked;
+      });
+
+      const addRow = (
+        epiId = '',
+        qty = '1',
+        focusSelect = false,
+        initialItemObs = '',
+        initialItemFoto = null
+      ) => {
+        rowSeq += 1;
+        const idStr = String(rowSeq);
+        rowMeta.set(idStr, {
+          observacao: initialItemObs || '',
+          foto_url: initialItemFoto || null,
+          pendingFile: null,
+          pendingPreviewUrl: null,
+          saveAsCatalogFoto: false,
+        });
+
         const row = document.createElement('div');
-        row.className = 'saida-item-row';
+        row.className = 'saida-item-row saida-item-row--selectable';
+        row.dataset.rowId = idStr;
         row.innerHTML = `
           <div class="saida-item-row__controls">
             <span class="saida-item-row__index mono">#1</span>
@@ -2245,25 +2622,47 @@ function openSaidaEpiFormModal(
               ICONS.close
             }</button>
           </div>
-          <div class="saida-item-row__hint"></div>
+          <div class="saida-item-row__foot">
+            <div class="saida-item-row__hint"></div>
+            <div class="saida-item-row__badges"></div>
+          </div>
         `;
-        row.querySelector('.saida-item-material').addEventListener('change', updateValidation);
+        row.addEventListener('click', (e) => {
+          if (e.target.closest('.saida-item-row__remove')) return;
+          setActiveRow(idStr);
+        });
+        row.addEventListener('focusin', () => setActiveRow(idStr));
+        row.querySelector('.saida-item-material').addEventListener('change', () => {
+          setActiveRow(idStr);
+          updateValidation();
+        });
         row.querySelector('.saida-item-qty').addEventListener('input', updateValidation);
         row.querySelector('.saida-item-row__remove').addEventListener('click', () => {
           if (listEl.querySelectorAll('.saida-item-row').length <= 1) return;
+          const meta = rowMeta.get(idStr);
+          if (meta && meta.pendingPreviewUrl) URL.revokeObjectURL(meta.pendingPreviewUrl);
+          rowMeta.delete(idStr);
           row.remove();
+          if (activeRowId === idStr) {
+            const first = listEl.querySelector('.saida-item-row');
+            activeRowId = first ? first.dataset.rowId : null;
+          }
           updateValidation();
         });
         listEl.appendChild(row);
+        if (!activeRowId || focusSelect) activeRowId = idStr;
         updateValidation();
+        if (focusSelect) row.querySelector('.saida-item-material').focus();
       };
 
       if (isEdit) {
-        (existingNota.itens || []).forEach((i) => addRow(i.epi_id, String(i.quantidade)));
+        (existingNota.itens || []).forEach((i) =>
+          addRow(i.epi_id, String(i.quantidade), false, i.observacao || '', i.foto_url || null)
+        );
       } else if (preselectedKit && (preselectedKit.itens || []).length > 0) {
-        preselectedKit.itens.forEach((i) => addRow(i.epi_id, String(i.quantidade)));
+        preselectedKit.itens.forEach((i) => addRow(i.epi_id, String(i.quantidade), false));
       } else {
-        addRow(preselectedEpiId, '1');
+        addRow(preselectedEpiId, '1', false);
       }
 
       const kitSelect = modal.querySelector('#es-kit-load');
@@ -2277,14 +2676,17 @@ function openSaidaEpiFormModal(
           }
           chosenKitId = kit.id;
           chosenKitNome = kit.nome;
+          revokeAllPreviews();
+          rowMeta.clear();
+          activeRowId = null;
           listEl.innerHTML = '';
-          (kit.itens || []).forEach((i) => addRow(i.epi_id, String(i.quantidade)));
+          (kit.itens || []).forEach((i) => addRow(i.epi_id, String(i.quantidade), false));
         });
       }
 
       modal
         .querySelector('#es-add-item')
-        .addEventListener('click', () => addRow('', '1'));
+        .addEventListener('click', () => addRow('', '1', true));
 
       modal.querySelector('#epi-saida-form').addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -2295,14 +2697,45 @@ function openSaidaEpiFormModal(
         const funcionario_id = modal.querySelector('#es-func').value;
         const data_saida = modal.querySelector('#es-data').value;
         const observacao = modal.querySelector('#es-obs').value;
-        const itens = Array.from(listEl.querySelectorAll('.saida-item-row')).map((r) => ({
-          epi_id: r.querySelector('.saida-item-material').value,
-          quantidade: Number(r.querySelector('.saida-item-qty').value),
-        }));
+        const rawItens = Array.from(listEl.querySelectorAll('.saida-item-row')).map((r) => {
+          const meta = rowMeta.get(r.dataset.rowId) || {};
+          return {
+            epi_id: r.querySelector('.saida-item-material').value,
+            quantidade: Number(r.querySelector('.saida-item-qty').value),
+            observacao: meta.observacao || null,
+            foto_url: meta.foto_url || null,
+            pendingFile: meta.pendingFile || null,
+            saveAsCatalogFoto: Boolean(meta.saveAsCatalogFoto),
+          };
+        });
 
         submitBtn.disabled = true;
-        submitBtn.textContent = 'Salvando...';
+        const hasPendingPhotos = rawItens.some((i) => Boolean(i.pendingFile));
+        submitBtn.textContent = hasPendingPhotos ? 'Enviando fotos...' : 'Salvando...';
         try {
+          const itens = [];
+          for (let i = 0; i < rawItens.length; i += 1) {
+            const item = rawItens[i];
+            let finalFotoUrl = item.foto_url;
+            if (item.pendingFile) {
+              finalFotoUrl = await uploadNotaFoto(
+                `${item.epi_id}_${i + 1}`,
+                item.pendingFile,
+                'item-epi'
+              );
+              if (item.saveAsCatalogFoto && finalFotoUrl) {
+                await updateCatalogFoto('epis', item.epi_id, finalFotoUrl);
+              }
+            }
+            itens.push({
+              epi_id: item.epi_id,
+              quantidade: item.quantidade,
+              observacao: item.observacao,
+              foto_url: finalFotoUrl,
+            });
+          }
+
+          submitBtn.textContent = 'Salvando...';
           if (isEdit) {
             await atualizarNotaSaidaEpi(existingNota.id, {
               funcionario_id,
@@ -2323,6 +2756,7 @@ function openSaidaEpiFormModal(
             state.epiSubTab = 'saidas';
             showToast('Saída de EPI registrada e estoque atualizado!', 'success');
           }
+          revokeAllPreviews();
           closeModal();
           await ctx.onRefresh(true);
         } catch (err) {
@@ -2336,132 +2770,287 @@ function openSaidaEpiFormModal(
   });
 }
 
+function renderReadonlyEpiInspectorHtml(item, idx, catalogEpi = null) {
+  const epi = { ...(catalogEpi || {}), ...((item && item.epi) || {}) };
+  const itemFoto = item && item.foto_url ? item.foto_url : null;
+  const catalogFoto = epi && epi.foto_url ? epi.foto_url : null;
+  const displayPhoto = itemFoto || catalogFoto;
+  const chips = [
+    epi.codigo ? `Código: ${epi.codigo}` : null,
+    epi.tamanho ? `Tam.: ${epi.tamanho}` : null,
+    epi.localizacao ? `Local: ${epi.localizacao}` : null,
+    item && item.quantidade !== undefined
+      ? `Saída: ${formatNumber(item.quantidade)} ${epi.unidade || 'un'}`
+      : null,
+  ].filter(Boolean);
+
+  return `
+    <div class="material-inspector__head">
+      <div>
+        <span class="material-inspector__eyebrow">Item #${idx + 1} da Nota</span>
+        <h3 class="material-inspector__title">${escapeHtml(epi.nome || 'EPI')}</h3>
+      </div>
+      ${epi.ca ? `<span class="tag">${escapeHtml(epi.ca)}</span>` : ''}
+    </div>
+    ${
+      chips.length > 0
+        ? `<div class="material-inspector__meta">${chips
+            .map((c) => `<span class="material-inspector__chip">${escapeHtml(c)}</span>`)
+            .join('')}</div>`
+        : ''
+    }
+    <div class="material-inspector__section">
+      <div class="material-inspector__section-head">
+        <span class="field__label">Foto do EPI</span>
+        ${
+          displayPhoto
+            ? `<span class="status-pill ${
+                itemFoto ? 'status-pill--ok' : 'status-pill--info'
+              }">${itemFoto ? 'Foto deste item' : 'Foto do catálogo'}</span>`
+            : ''
+        }
+      </div>
+      <div class="material-inspector__photo-stage">
+        ${
+          displayPhoto
+            ? `
+          <a href="${escapeHtml(displayPhoto)}" target="_blank" rel="noopener" class="material-inspector__photo-link">
+            <img src="${escapeHtml(displayPhoto)}" alt="Foto do EPI" class="material-inspector__photo-img" />
+          </a>
+        `
+            : `
+          <div class="material-inspector__photo-empty">
+            <span class="material-inspector__photo-icon">${ICONS.camera}</span>
+            <strong>Sem foto registrada</strong>
+            <span>Clique em "Editar" para anexar uma foto deste EPI.</span>
+          </div>
+        `
+        }
+      </div>
+    </div>
+    <div class="material-inspector__section">
+      <span class="field__label">Observações quanto ao EPI</span>
+      ${
+        item && item.observacao
+          ? `<div class="material-inspector__obs-box"><p>${escapeHtml(item.observacao)}</p></div>`
+          : `<div class="material-inspector__obs-empty">Nenhuma observação específica registrada para este EPI nesta nota.</div>`
+      }
+    </div>
+    ${
+      epi.observacao
+        ? `
+      <div class="material-inspector__catalog-obs">
+        <span class="receipt__meta-label">Observação do cadastro do EPI</span>
+        <p>${escapeHtml(epi.observacao)}</p>
+      </div>
+    `
+        : ''
+    }
+  `;
+}
+
 function openNotaEpiModal(nota, ctx) {
   const func = nota.funcionario || {};
   const autor = nota.registrado_por_profile || {};
   const itens = nota.itens || [];
+  const epiById = new Map(((ctx && ctx.state && ctx.state.epis) || []).map((e) => [e.id, e]));
 
   openModal({
     title: `Nota ${formatEpiNotaNumero(nota.numero)}`,
-    size: 'lg',
+    subtitle: `Emitida em ${formatDateTime(nota.data_saida)} • Clique em um EPI à esquerda para ver foto e observações à direita.`,
+    size: 'full',
     bodyHtml: `
-      <div class="receipt" id="printable-receipt">
-        <div class="receipt__head">
-          <div>
-            <div class="receipt__brand">SEGURANÇA DO TRABALHO • FICHA DE ENTREGA DE EPI</div>
-            <div class="receipt__number mono">${escapeHtml(
-              formatEpiNotaNumero(nota.numero)
-            )}</div>
-          </div>
-          ${
-            nota.kit_nome
-              ? `<span class="tag">Kit: ${escapeHtml(nota.kit_nome)}</span>`
-              : `<span class="status-pill status-pill--ok">Confirmada</span>`
-          }
-        </div>
+      <div class="nota-split-form">
+        <div class="nota-split-layout">
+          <div class="nota-split__left">
+            <div class="receipt" id="printable-receipt">
+              <div class="receipt__head">
+                <div>
+                  <div class="receipt__brand">SEGURANÇA DO TRABALHO • FICHA DE ENTREGA DE EPI</div>
+                  <div class="receipt__number mono">${escapeHtml(
+                    formatEpiNotaNumero(nota.numero)
+                  )}</div>
+                </div>
+                ${
+                  nota.kit_nome
+                    ? `<span class="tag">Kit: ${escapeHtml(nota.kit_nome)}</span>`
+                    : `<span class="status-pill status-pill--ok">Confirmada</span>`
+                }
+              </div>
 
-        <div class="receipt__meta-grid">
-          <div class="receipt__meta-box">
-            <span class="receipt__meta-label">Colaborador</span>
-            <strong>${escapeHtml(func.nome || '—')}</strong>
-            <span class="cell-secondary">${escapeHtml(
-              [func.matricula, func.cargo, func.setor].filter(Boolean).join(' • ') || '—'
-            )}</span>
-          </div>
-          <div class="receipt__meta-box">
-            <span class="receipt__meta-label">Data / Responsável</span>
-            <strong class="mono">${escapeHtml(formatDateTime(nota.data_saida))}</strong>
-            <span class="cell-secondary">Registrado por: ${escapeHtml(
-              autor.nome || '—'
-            )}</span>
-          </div>
-        </div>
+              <div class="receipt__meta-grid">
+                <div class="receipt__meta-box">
+                  <span class="receipt__meta-label">Colaborador</span>
+                  <strong>${escapeHtml(func.nome || '—')}</strong>
+                  <span class="cell-secondary">${escapeHtml(
+                    [func.matricula, func.cargo, func.setor].filter(Boolean).join(' • ') || '—'
+                  )}</span>
+                </div>
+                <div class="receipt__meta-box">
+                  <span class="receipt__meta-label">Data / Responsável</span>
+                  <strong class="mono">${escapeHtml(formatDateTime(nota.data_saida))}</strong>
+                  <span class="cell-secondary">Registrado por: ${escapeHtml(
+                    autor.nome || '—'
+                  )}</span>
+                </div>
+              </div>
 
-        <div class="receipt__divider"></div>
+              <div class="receipt__divider"></div>
 
-        <div class="receipt__table-wrap">
-          <table class="receipt__table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>CA</th>
-                <th>EPI</th>
-                <th class="text-right">Quantidade</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${itens
-                .map((item, idx) => {
-                  const epi = item.epi || {};
-                  return `
+              <div class="receipt__table-wrap">
+                <table class="receipt__table">
+                  <thead>
                     <tr>
-                      <td class="mono cell-secondary">${String(idx + 1).padStart(2, '0')}</td>
-                      <td class="mono cell-secondary">${escapeHtml(epi.ca || '—')}</td>
-                      <td class="cell-primary">${escapeHtml(epi.nome || 'EPI')}${
-                    epi.tamanho ? ` (${escapeHtml(epi.tamanho)})` : ''
-                  }</td>
-                      <td class="mono text-right text-nowrap">
-                        <strong>${escapeHtml(formatNumber(item.quantidade))}</strong>
-                        <span class="unit-label">${escapeHtml(epi.unidade || 'un')}</span>
-                      </td>
+                      <th>#</th>
+                      <th>CA</th>
+                      <th>EPI</th>
+                      <th class="text-right">Quantidade</th>
                     </tr>
-                  `;
-                })
-                .join('')}
-            </tbody>
-          </table>
+                  </thead>
+                  <tbody>
+                    ${itens
+                      .map((item, idx) => {
+                        const catEpi = epiById.get(item.epi_id) || null;
+                        const epi = { ...(catEpi || {}), ...(item.epi || {}) };
+                        const hasPhoto = Boolean(item.foto_url || epi.foto_url);
+                        const hasObs = Boolean(item.observacao);
+                        return `
+                          <tr
+                            class="receipt__row--clickable ${
+                              idx === 0 ? 'receipt__row--active' : ''
+                            }"
+                            data-epi-receipt-idx="${idx}"
+                          >
+                            <td class="mono cell-secondary">${String(idx + 1).padStart(2, '0')}</td>
+                            <td class="mono cell-secondary">${escapeHtml(epi.ca || '—')}</td>
+                            <td>
+                              <div class="cell-primary">${escapeHtml(epi.nome || 'EPI')}${
+                          epi.tamanho ? ` (${escapeHtml(epi.tamanho)})` : ''
+                        }</div>
+                              ${
+                                hasPhoto || hasObs
+                                  ? `<div class="receipt__item-badges">
+                                      ${
+                                        hasPhoto
+                                          ? '<span class="item-mini-badge item-mini-badge--photo">Foto</span>'
+                                          : ''
+                                      }
+                                      ${
+                                        hasObs
+                                          ? '<span class="item-mini-badge item-mini-badge--obs">Obs.</span>'
+                                          : ''
+                                      }
+                                    </div>`
+                                  : ''
+                              }
+                            </td>
+                            <td class="mono text-right text-nowrap">
+                              <strong>${escapeHtml(formatNumber(item.quantidade))}</strong>
+                              <span class="unit-label">${escapeHtml(epi.unidade || 'un')}</span>
+                            </td>
+                          </tr>
+                        `;
+                      })
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>
+
+              ${
+                nota.observacao
+                  ? `
+                <div class="receipt__obs">
+                  <span class="receipt__meta-label">Observação Geral</span>
+                  <p>${escapeHtml(nota.observacao)}</p>
+                </div>
+              `
+                  : ''
+              }
+            </div>
+          </div>
+
+          <aside class="nota-split__right" aria-label="Foto e observações do EPI selecionado">
+            <div class="material-inspector" id="epi-nota-inspector">
+              ${
+                itens.length > 0
+                  ? renderReadonlyEpiInspectorHtml(itens[0], 0, epiById.get(itens[0].epi_id))
+                  : '<div class="material-inspector__obs-empty">Sem EPIs nesta nota.</div>'
+              }
+              ${
+                nota.foto_assinatura_url
+                  ? `
+                <div class="material-inspector__section">
+                  <span class="field__label">Foto da Nota Assinada</span>
+                  <a href="${escapeHtml(
+                    nota.foto_assinatura_url
+                  )}" target="_blank" rel="noopener" class="material-inspector__photo-link">
+                    <img src="${escapeHtml(
+                      nota.foto_assinatura_url
+                    )}" alt="Foto da nota de EPI assinada" class="receipt__photo-img" />
+                  </a>
+                </div>
+              `
+                  : ''
+              }
+            </div>
+          </aside>
         </div>
 
-        ${
-          nota.observacao
-            ? `
-          <div class="receipt__obs">
-            <span class="receipt__meta-label">Observação</span>
-            <p>${escapeHtml(nota.observacao)}</p>
+        <div class="modal__footer modal__footer--split nota-split__footer">
+          <div class="row-actions">
+            <button type="button" class="btn btn--secondary btn--sm" id="epi-nota-photo">
+              <span class="btn__icon">${ICONS.camera}</span>
+              <span>${nota.foto_assinatura_url ? 'Trocar Foto' : 'Anexar Foto'}</span>
+            </button>
+            <button type="button" class="btn btn--secondary btn--sm" id="epi-nota-edit">
+              <span class="btn__icon">${ICONS.edit}</span>
+              <span>Editar</span>
+            </button>
+            <button type="button" class="btn btn--danger btn--sm" id="epi-nota-del">
+              <span class="btn__icon">${ICONS.trash}</span>
+              <span>Apagar</span>
+            </button>
           </div>
-        `
-            : ''
-        }
-
-        ${
-          nota.foto_assinatura_url
-            ? `
-          <div class="receipt__photo">
-            <span class="receipt__meta-label">Foto da Nota Assinada</span>
-            <a href="${escapeHtml(nota.foto_assinatura_url)}" target="_blank" rel="noopener">
-              <img src="${escapeHtml(nota.foto_assinatura_url)}" alt="Foto da nota de EPI assinada" class="receipt__photo-img" />
-            </a>
+          <div class="row-actions">
+            <button type="button" class="btn btn--secondary btn--sm" id="epi-nota-print">
+              <span class="btn__icon">${ICONS.printer}</span>
+              <span class="hide-sm">Imprimir</span>
+            </button>
+            <button type="button" class="btn btn--primary btn--sm" id="epi-nota-close">Fechar</button>
           </div>
-        `
-            : ''
-        }
-      </div>
-
-      <div class="modal__footer modal__footer--split">
-        <div class="row-actions">
-          <button type="button" class="btn btn--secondary btn--sm" id="epi-nota-photo">
-            <span class="btn__icon">${ICONS.camera}</span>
-            <span>${nota.foto_assinatura_url ? 'Trocar Foto' : 'Anexar Foto'}</span>
-          </button>
-          <button type="button" class="btn btn--secondary btn--sm" id="epi-nota-edit">
-            <span class="btn__icon">${ICONS.edit}</span>
-            <span>Editar</span>
-          </button>
-          <button type="button" class="btn btn--danger btn--sm" id="epi-nota-del">
-            <span class="btn__icon">${ICONS.trash}</span>
-            <span>Apagar</span>
-          </button>
-        </div>
-        <div class="row-actions">
-          <button type="button" class="btn btn--secondary btn--sm" id="epi-nota-print">
-            <span class="btn__icon">${ICONS.printer}</span>
-            <span class="hide-sm">Imprimir</span>
-          </button>
-          <button type="button" class="btn btn--primary btn--sm" id="epi-nota-close">Fechar</button>
         </div>
       </div>
     `,
     onMount(modal) {
+      const inspectorEl = modal.querySelector('#epi-nota-inspector');
+      const signedPhotoHtml = nota.foto_assinatura_url
+        ? `
+          <div class="material-inspector__section">
+            <span class="field__label">Foto da Nota Assinada</span>
+            <a href="${escapeHtml(
+              nota.foto_assinatura_url
+            )}" target="_blank" rel="noopener" class="material-inspector__photo-link">
+              <img src="${escapeHtml(
+                nota.foto_assinatura_url
+              )}" alt="Foto da nota de EPI assinada" class="receipt__photo-img" />
+            </a>
+          </div>
+        `
+        : '';
+
+      const clickableRows = Array.from(modal.querySelectorAll('[data-epi-receipt-idx]'));
+      clickableRows.forEach((tr) => {
+        tr.addEventListener('click', () => {
+          const idx = Number(tr.dataset.epiReceiptIdx);
+          const item = itens[idx];
+          if (!item || !inspectorEl) return;
+          clickableRows.forEach((r) => r.classList.toggle('receipt__row--active', r === tr));
+          inspectorEl.innerHTML =
+            renderReadonlyEpiInspectorHtml(item, idx, epiById.get(item.epi_id)) +
+            signedPhotoHtml;
+        });
+      });
+
       modal.querySelector('#epi-nota-close').addEventListener('click', () => closeModal());
       modal.querySelector('#epi-nota-print').addEventListener('click', () => window.print());
       modal

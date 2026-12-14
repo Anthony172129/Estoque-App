@@ -679,6 +679,9 @@ export async function saveMaterial(payload, id = null) {
     localizacao: payload.localizacao ? payload.localizacao.trim() : null,
     observacao: payload.observacao ? payload.observacao.trim() : null,
   };
+  if (payload.foto_url !== undefined) {
+    cleanPayload.foto_url = payload.foto_url ? String(payload.foto_url).trim() : null;
+  }
 
   if (!cleanPayload.nome) throw new Error('Informe o nome do material.');
 
@@ -705,6 +708,7 @@ export async function saveMaterial(payload, id = null) {
 
     const newItem = {
       id: generateId(),
+      foto_url: null,
       ...cleanPayload,
       quantidade_atual: 0,
       ativo: true,
@@ -725,19 +729,31 @@ export async function saveMaterial(payload, id = null) {
     return newItem;
   }
 
+  const { foto_url: _foto, ...legacyPayload } = cleanPayload;
+
   if (id) {
-    const { data, error } = await supabaseClient
+    let { data, error } = await supabaseClient
       .from('materiais')
       .update(cleanPayload)
       .eq('id', id)
       .select('*')
       .single();
+    if (error && String(error.message || '').toLowerCase().includes('foto_url')) {
+      const retry = await supabaseClient
+        .from('materiais')
+        .update(legacyPayload)
+        .eq('id', id)
+        .select('*')
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
     if (error) throw new Error(translateSupabaseError(error));
     return data;
   }
 
   const user = await getCurrentUser();
-  const { data, error } = await supabaseClient
+  let { data, error } = await supabaseClient
     .from('materiais')
     .insert({
       ...cleanPayload,
@@ -746,6 +762,20 @@ export async function saveMaterial(payload, id = null) {
     })
     .select('*')
     .single();
+
+  if (error && String(error.message || '').toLowerCase().includes('foto_url')) {
+    const retry = await supabaseClient
+      .from('materiais')
+      .insert({
+        ...legacyPayload,
+        quantidade_atual: 0,
+        created_by: user ? user.id : null,
+      })
+      .select('*')
+      .single();
+    data = retry.data;
+    error = retry.error;
+  }
 
   if (error) throw new Error(translateSupabaseError(error));
 
@@ -761,6 +791,31 @@ export async function saveMaterial(payload, id = null) {
   }
 
   return data;
+}
+
+export async function updateCatalogFoto(tableName, recordId, fotoUrl) {
+  if (!recordId || (tableName !== 'materiais' && tableName !== 'epis')) return;
+  const cleanUrl = fotoUrl ? String(fotoUrl).trim() : null;
+
+  if (currentMode === 'demo') {
+    const db = tableName === 'epis' ? ensureDemoEpiStructures(loadDemoDb()) : loadDemoDb();
+    const list = tableName === 'epis' ? db.epis : db.materiais;
+    const item = (list || []).find((row) => row.id === recordId);
+    if (item) {
+      item.foto_url = cleanUrl;
+      saveDemoDb(db);
+    }
+    return;
+  }
+
+  const { error } = await supabaseClient
+    .from(tableName)
+    .update({ foto_url: cleanUrl })
+    .eq('id', recordId);
+
+  if (error && !String(error.message || '').toLowerCase().includes('foto_url')) {
+    throw new Error(translateSupabaseError(error));
+  }
 }
 
 export async function deleteMaterial(materialId) {
@@ -1052,9 +1107,13 @@ function normalizeNotaItens(itens) {
     if (!Number.isFinite(qty) || qty <= 0) {
       throw new Error(`Informe uma quantidade válida no item #${idx + 1}.`);
     }
+    const cleanObs = item.observacao ? String(item.observacao).trim() : null;
+    const cleanFoto = item.foto_url ? String(item.foto_url).trim() : null;
     return {
       material_id: item.material_id,
       quantidade: Number(qty.toFixed(2)),
+      observacao: cleanObs || null,
+      foto_url: cleanFoto || null,
     };
   });
 }
@@ -1111,6 +1170,8 @@ function groupLegacyMovimentacoesIntoNotas(legacySaidas) {
       material_id: m.material_id,
       quantidade: Number(m.quantidade),
       ordem: nota.itens.length,
+      observacao: null,
+      foto_url: null,
       material: m.material || null,
     });
   }
@@ -1135,8 +1196,19 @@ export async function listNotasSaida() {
               ...item,
               quantidade: Number(item.quantidade),
               quantidade_devolvida: Number(item.quantidade_devolvida) || 0,
+              observacao: item.observacao || null,
+              foto_url: item.foto_url || null,
               material: mat
-                ? { id: mat.id, codigo: mat.codigo, nome: mat.nome, unidade: mat.unidade }
+                ? {
+                    id: mat.id,
+                    codigo: mat.codigo,
+                    nome: mat.nome,
+                    unidade: mat.unidade,
+                    categoria: mat.categoria || 'Geral',
+                    localizacao: mat.localizacao || null,
+                    observacao: mat.observacao || null,
+                    foto_url: mat.foto_url || null,
+                  }
                 : null,
             };
           });
@@ -1172,10 +1244,11 @@ export async function listNotasSaida() {
       legacyMode: false,
       assinaturaSupported: true,
       devolucaoContinuoSupported: true,
+      itemFotoObsSupported: true,
     };
   }
 
-  const buildSelect = ({ withAssinatura, withDevolucaoContinuo }) => `
+  const buildSelect = ({ withAssinatura, withDevolucaoContinuo, withItemFotoObs }) => `
     id,
     numero,
     funcionario_id,
@@ -1197,19 +1270,51 @@ export async function listNotasSaida() {
       material_id,
       quantidade,
       ${withDevolucaoContinuo ? 'quantidade_devolvida,' : ''}
+      ${withItemFotoObs ? 'observacao, foto_url,' : ''}
       ordem,
-      material:materiais ( id, codigo, nome, unidade )
+      material:materiais ( id, codigo, nome, unidade, categoria, localizacao, observacao${
+        withItemFotoObs ? ', foto_url' : ''
+      } )
     )
   `;
 
   let assinaturaSupported = true;
   let devolucaoContinuoSupported = true;
+  let itemFotoObsSupported = true;
 
   let { data, error } = await supabaseClient
     .from('saidas')
-    .select(buildSelect({ withAssinatura: true, withDevolucaoContinuo: true }))
+    .select(
+      buildSelect({
+        withAssinatura: true,
+        withDevolucaoContinuo: true,
+        withItemFotoObs: true,
+      })
+    )
     .order('data_saida', { ascending: false })
     .limit(200);
+
+  // Fallback suave caso a migração de foto/obs por item ainda não tenha rodado
+  if (
+    error &&
+    (String(error.message || '').toLowerCase().includes('foto_url') ||
+      String(error.message || '').toLowerCase().includes('saida_itens.observacao'))
+  ) {
+    itemFotoObsSupported = false;
+    const retry0 = await supabaseClient
+      .from('saidas')
+      .select(
+        buildSelect({
+          withAssinatura: true,
+          withDevolucaoContinuo: true,
+          withItemFotoObs: false,
+        })
+      )
+      .order('data_saida', { ascending: false })
+      .limit(200);
+    data = retry0.data;
+    error = retry0.error;
+  }
 
   // Fallback suave caso a migração de devolução/contínuo ainda não tenha rodado
   if (
@@ -1221,7 +1326,13 @@ export async function listNotasSaida() {
     devolucaoContinuoSupported = false;
     const retry1 = await supabaseClient
       .from('saidas')
-      .select(buildSelect({ withAssinatura: true, withDevolucaoContinuo: false }))
+      .select(
+        buildSelect({
+          withAssinatura: true,
+          withDevolucaoContinuo: false,
+          withItemFotoObs: itemFotoObsSupported,
+        })
+      )
       .order('data_saida', { ascending: false })
       .limit(200);
     data = retry1.data;
@@ -1232,9 +1343,16 @@ export async function listNotasSaida() {
   if (error && String(error.message || '').toLowerCase().includes('assinada')) {
     assinaturaSupported = false;
     devolucaoContinuoSupported = false;
+    itemFotoObsSupported = false;
     const retry2 = await supabaseClient
       .from('saidas')
-      .select(buildSelect({ withAssinatura: false, withDevolucaoContinuo: false }))
+      .select(
+        buildSelect({
+          withAssinatura: false,
+          withDevolucaoContinuo: false,
+          withItemFotoObs: false,
+        })
+      )
       .order('data_saida', { ascending: false })
       .limit(200);
     data = retry2.data;
@@ -1249,6 +1367,7 @@ export async function listNotasSaida() {
         legacyMode: true,
         assinaturaSupported: false,
         devolucaoContinuoSupported: false,
+        itemFotoObsSupported: false,
       };
     }
     throw new Error(translateSupabaseError(error));
@@ -1269,6 +1388,8 @@ export async function listNotasSaida() {
         ...i,
         quantidade: Number(i.quantidade),
         quantidade_devolvida: Number(i.quantidade_devolvida) || 0,
+        observacao: i.observacao || null,
+        foto_url: i.foto_url || null,
       })),
     legacy: false,
   }));
@@ -1278,6 +1399,7 @@ export async function listNotasSaida() {
     legacyMode: false,
     assinaturaSupported,
     devolucaoContinuoSupported,
+    itemFotoObsSupported,
   };
 }
 
@@ -1348,6 +1470,8 @@ export async function criarNotaSaida({
         material_id: item.material_id,
         quantidade: item.quantidade,
         quantidade_devolvida: 0,
+        observacao: item.observacao || null,
+        foto_url: item.foto_url || null,
         ordem,
       })),
     };
@@ -1473,6 +1597,8 @@ export async function atualizarNotaSaida(
       material_id: item.material_id,
       quantidade: item.quantidade,
       quantidade_devolvida: 0,
+      observacao: item.observacao || null,
+      foto_url: item.foto_url || null,
       ordem,
     }));
 
@@ -2076,6 +2202,8 @@ export async function listEpiBundle() {
               return {
                 ...item,
                 quantidade: Number(item.quantidade),
+                observacao: item.observacao || null,
+                foto_url: item.foto_url || null,
                 epi: epi
                   ? {
                       id: epi.id,
@@ -2084,6 +2212,9 @@ export async function listEpiBundle() {
                       nome: epi.nome,
                       tamanho: epi.tamanho,
                       unidade: epi.unidade,
+                      localizacao: epi.localizacao || null,
+                      observacao: epi.observacao || null,
+                      foto_url: epi.foto_url || null,
                     }
                   : null,
               };
@@ -2092,7 +2223,15 @@ export async function listEpiBundle() {
       })
       .sort((a, b) => new Date(b.data_saida) - new Date(a.data_saida));
 
-    return { epis, entradas, kits, saidas, schemaReady: true, precosFotosReady: true };
+    return {
+      epis,
+      entradas,
+      kits,
+      saidas,
+      schemaReady: true,
+      precosFotosReady: true,
+      itemFotoObsReady: true,
+    };
   }
 
   const fetchEntradas = async (withExtras) =>
@@ -2116,28 +2255,7 @@ export async function listEpiBundle() {
       .order('data_entrada', { ascending: false })
       .limit(400);
 
-  const [episRes, entradasInitialRes, kitsRes, saidasRes] = await Promise.all([
-    supabaseClient.from('epis').select('*').order('nome', { ascending: true }),
-    fetchEntradas(true),
-    supabaseClient
-      .from('epi_kits')
-      .select(
-        `
-        id,
-        nome,
-        descricao,
-        ativo,
-        created_at,
-        itens:epi_kit_itens (
-          id,
-          epi_id,
-          quantidade,
-          ordem,
-          epi:epis ( id, codigo, ca, nome, tamanho, unidade, quantidade_atual )
-        )
-      `
-      )
-      .order('nome', { ascending: true }),
+  const fetchSaidas = async (withItemFotoObs) =>
     supabaseClient
       .from('epi_saidas')
       .select(
@@ -2160,13 +2278,40 @@ export async function listEpiBundle() {
           id,
           epi_id,
           quantidade,
+          ${withItemFotoObs ? 'observacao, foto_url,' : ''}
           ordem,
-          epi:epis ( id, codigo, ca, nome, tamanho, unidade )
+          epi:epis ( id, codigo, ca, nome, tamanho, unidade, localizacao, observacao${
+            withItemFotoObs ? ', foto_url' : ''
+          } )
         )
       `
       )
       .order('data_saida', { ascending: false })
-      .limit(200),
+      .limit(200);
+
+  const [episRes, entradasInitialRes, kitsRes, saidasInitialRes] = await Promise.all([
+    supabaseClient.from('epis').select('*').order('nome', { ascending: true }),
+    fetchEntradas(true),
+    supabaseClient
+      .from('epi_kits')
+      .select(
+        `
+        id,
+        nome,
+        descricao,
+        ativo,
+        created_at,
+        itens:epi_kit_itens (
+          id,
+          epi_id,
+          quantidade,
+          ordem,
+          epi:epis ( id, codigo, ca, nome, tamanho, unidade, quantidade_atual )
+        )
+      `
+      )
+      .order('nome', { ascending: true }),
+    fetchSaidas(true),
   ]);
 
   let entradasRes = entradasInitialRes;
@@ -2181,6 +2326,17 @@ export async function listEpiBundle() {
     entradasRes = await fetchEntradas(false);
   }
 
+  let saidasRes = saidasInitialRes;
+  let itemFotoObsReady = true;
+  if (
+    saidasRes.error &&
+    (String(saidasRes.error.message || '').toLowerCase().includes('foto_url') ||
+      String(saidasRes.error.message || '').toLowerCase().includes('epi_saida_itens.observacao'))
+  ) {
+    itemFotoObsReady = false;
+    saidasRes = await fetchSaidas(false);
+  }
+
   if (episRes.error || kitsRes.error || saidasRes.error || entradasRes.error) {
     const firstErr = episRes.error || kitsRes.error || saidasRes.error || entradasRes.error;
     if (isMissingEpiSchemaError(firstErr)) {
@@ -2191,6 +2347,7 @@ export async function listEpiBundle() {
         saidas: [],
         schemaReady: false,
         precosFotosReady: false,
+        itemFotoObsReady: false,
       };
     }
     throw new Error(translateSupabaseError(firstErr));
@@ -2199,6 +2356,7 @@ export async function listEpiBundle() {
   const epis = (episRes.data || []).map((e) => ({
     ...e,
     valor_unitario: Number(e.valor_unitario) || 0,
+    foto_url: e.foto_url || null,
   }));
 
   const entradas = (entradasRes.data || []).map((ent) => {
@@ -2231,7 +2389,12 @@ export async function listEpiBundle() {
     foto_assinatura_url: n.foto_assinatura_url || null,
     itens: [...(n.itens || [])]
       .sort((a, b) => (a.ordem || 0) - (b.ordem || 0))
-      .map((i) => ({ ...i, quantidade: Number(i.quantidade) })),
+      .map((i) => ({
+        ...i,
+        quantidade: Number(i.quantidade),
+        observacao: i.observacao || null,
+        foto_url: i.foto_url || null,
+      })),
   }));
 
   return {
@@ -2241,6 +2404,7 @@ export async function listEpiBundle() {
     saidas,
     schemaReady: true,
     precosFotosReady,
+    itemFotoObsReady,
   };
 }
 
@@ -2260,6 +2424,9 @@ export async function saveEpi(payload, id = null) {
     localizacao: payload.localizacao ? payload.localizacao.trim() : null,
     observacao: payload.observacao ? payload.observacao.trim() : null,
   };
+  if (payload.foto_url !== undefined) {
+    cleanPayload.foto_url = payload.foto_url ? String(payload.foto_url).trim() : null;
+  }
 
   if (!cleanPayload.nome) throw new Error('Informe o nome do EPI.');
   const estoqueInicial = Math.max(0, Number(payload.estoque_inicial) || 0);
@@ -2275,6 +2442,7 @@ export async function saveEpi(payload, id = null) {
     }
     const item = {
       id: generateId(),
+      foto_url: null,
       ...cleanPayload,
       quantidade_atual: 0,
       ativo: true,
@@ -2295,19 +2463,28 @@ export async function saveEpi(payload, id = null) {
     return item;
   }
 
-  const { valor_unitario: _vu, ...legacyPayload } = cleanPayload;
+  const stripUnsupported = (obj, errMsg) => {
+    const next = { ...obj };
+    if (errMsg.includes('foto_url')) delete next.foto_url;
+    if (errMsg.includes('valor_unitario')) delete next.valor_unitario;
+    return next;
+  };
 
   if (id) {
+    let payloadToSend = { ...cleanPayload };
     let { data, error } = await supabaseClient
       .from('epis')
-      .update(cleanPayload)
+      .update(payloadToSend)
       .eq('id', id)
       .select('*')
       .single();
-    if (error && String(error.message || '').toLowerCase().includes('valor_unitario')) {
+    for (let attempt = 0; attempt < 2 && error; attempt += 1) {
+      const msg = String(error.message || '').toLowerCase();
+      if (!msg.includes('valor_unitario') && !msg.includes('foto_url')) break;
+      payloadToSend = stripUnsupported(payloadToSend, msg);
       const retry = await supabaseClient
         .from('epis')
-        .update(legacyPayload)
+        .update(payloadToSend)
         .eq('id', id)
         .select('*')
         .single();
@@ -2319,24 +2496,24 @@ export async function saveEpi(payload, id = null) {
   }
 
   const user = await getCurrentUser();
+  let insertPayload = {
+    ...cleanPayload,
+    quantidade_atual: 0,
+    created_by: user ? user.id : null,
+  };
   let { data, error } = await supabaseClient
     .from('epis')
-    .insert({
-      ...cleanPayload,
-      quantidade_atual: 0,
-      created_by: user ? user.id : null,
-    })
+    .insert(insertPayload)
     .select('*')
     .single();
 
-  if (error && String(error.message || '').toLowerCase().includes('valor_unitario')) {
+  for (let attempt = 0; attempt < 2 && error; attempt += 1) {
+    const msg = String(error.message || '').toLowerCase();
+    if (!msg.includes('valor_unitario') && !msg.includes('foto_url')) break;
+    insertPayload = stripUnsupported(insertPayload, msg);
     const retry = await supabaseClient
       .from('epis')
-      .insert({
-        ...legacyPayload,
-        quantidade_atual: 0,
-        created_by: user ? user.id : null,
-      })
+      .insert(insertPayload)
       .select('*')
       .single();
     data = retry.data;
@@ -2597,7 +2774,14 @@ export async function criarNotaSaidaEpi({
     if (!Number.isFinite(qty) || qty <= 0) {
       throw new Error(`Informe uma quantidade válida no item #${idx + 1}.`);
     }
-    return { epi_id: item.epi_id, quantidade: Number(qty.toFixed(2)) };
+    const cleanItemObs = item.observacao ? String(item.observacao).trim() : null;
+    const cleanItemFoto = item.foto_url ? String(item.foto_url).trim() : null;
+    return {
+      epi_id: item.epi_id,
+      quantidade: Number(qty.toFixed(2)),
+      observacao: cleanItemObs || null,
+      foto_url: cleanItemFoto || null,
+    };
   });
 
   const isoDate = data_saida
@@ -2668,7 +2852,14 @@ export async function atualizarNotaSaidaEpi(
     if (!Number.isFinite(qty) || qty <= 0) {
       throw new Error(`Informe uma quantidade válida no item #${idx + 1}.`);
     }
-    return { epi_id: item.epi_id, quantidade: Number(qty.toFixed(2)) };
+    const cleanItemObs = item.observacao ? String(item.observacao).trim() : null;
+    const cleanItemFoto = item.foto_url ? String(item.foto_url).trim() : null;
+    return {
+      epi_id: item.epi_id,
+      quantidade: Number(qty.toFixed(2)),
+      observacao: cleanItemObs || null,
+      foto_url: cleanItemFoto || null,
+    };
   });
   if (normalized.length === 0) throw new Error('A nota deve ter pelo menos 1 EPI.');
 
