@@ -2561,6 +2561,7 @@ export async function saveEpi(payload, id = null) {
   );
   const cleanPayload = {
     codigo: payload.codigo ? payload.codigo.trim().toUpperCase() : null,
+    codigo_barras: payload.codigo_barras ? payload.codigo_barras.trim() : null,
     ca: payload.ca ? payload.ca.trim() : null,
     nome: payload.nome.trim(),
     marca: payload.marca ? payload.marca.trim() : null,
@@ -2622,6 +2623,7 @@ export async function saveEpi(payload, id = null) {
     if (errMsg.includes('foto_url')) delete next.foto_url;
     if (errMsg.includes('valor_unitario')) delete next.valor_unitario;
     if (errMsg.includes('marca')) delete next.marca;
+    if (errMsg.includes('codigo_barras')) delete next.codigo_barras;
     return next;
   };
 
@@ -2633,9 +2635,14 @@ export async function saveEpi(payload, id = null) {
       .eq('id', id)
       .select('*')
       .single();
-    for (let attempt = 0; attempt < 3 && error; attempt += 1) {
+    for (let attempt = 0; attempt < 4 && error; attempt += 1) {
       const msg = String(error.message || '').toLowerCase();
-      if (!msg.includes('valor_unitario') && !msg.includes('foto_url') && !msg.includes('marca')) {
+      if (
+        !msg.includes('valor_unitario') &&
+        !msg.includes('foto_url') &&
+        !msg.includes('marca') &&
+        !msg.includes('codigo_barras')
+      ) {
         break;
       }
       payloadToSend = stripUnsupported(payloadToSend, msg);
@@ -2664,9 +2671,14 @@ export async function saveEpi(payload, id = null) {
     .select('*')
     .single();
 
-  for (let attempt = 0; attempt < 3 && error; attempt += 1) {
+  for (let attempt = 0; attempt < 4 && error; attempt += 1) {
     const msg = String(error.message || '').toLowerCase();
-    if (!msg.includes('valor_unitario') && !msg.includes('foto_url') && !msg.includes('marca')) {
+    if (
+      !msg.includes('valor_unitario') &&
+      !msg.includes('foto_url') &&
+      !msg.includes('marca') &&
+      !msg.includes('codigo_barras')
+    ) {
       break;
     }
     insertPayload = stripUnsupported(insertPayload, msg);

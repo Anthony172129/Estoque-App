@@ -4288,6 +4288,104 @@ code {
   color: var(--text-secondary);
 }
 
+/* Extensões para Entrada (Materiais e EPIs) no mesmo padrão PDV */
+.saida-addbar__price-wrap {
+  position: relative;
+  width: 146px;
+  flex-shrink: 0;
+}
+
+.saida-addbar__price-prefix {
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.saida-addbar__price-input {
+  width: 100%;
+  height: 44px;
+  padding-left: 34px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.saida-clean-row__qty--in {
+  background: var(--success-soft, rgba(16, 185, 129, 0.14));
+  border-color: color-mix(in srgb, var(--success, #059669) 32%, var(--border));
+  color: var(--success, #059669);
+}
+
+.saida-clean-row__qty--in:hover {
+  border-color: var(--success, #059669);
+  background: var(--success-soft, rgba(16, 185, 129, 0.22));
+}
+
+.saida-clean-row__price {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.saida-clean-row__price:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.saida-clean-row__subtotal {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.entrada-saldo-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.entrada-saldo-card__delta {
+  font-weight: 700;
+  color: var(--success, #059669);
+}
+
+.entrada-total-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--success-soft, rgba(16, 185, 129, 0.14));
+  color: var(--success, #059669);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+@media (max-width: 767px) {
+  .saida-addbar__price-wrap {
+    flex: 1;
+    width: auto;
+  }
+}
+
 @media (max-width: 960px) {
   .nota-split-layout,
   .catalog-form-grid {

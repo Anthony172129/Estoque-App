@@ -21,6 +21,7 @@ import {
 } from './dataService.js';
 import {
   escapeHtml,
+  normalizeSearchText,
   formatNumber,
   formatCurrency,
   formatDateTime,
@@ -444,9 +445,9 @@ function renderCatalogoMarkup(state) {
     if (statusFilter === 'zero' && qty > 0) return false;
     if (statusFilter === 'alert' && !(qty <= 0 || (min > 0 && qty <= min))) return false;
     if (!query) return true;
-    return `${e.codigo || ''} ${e.ca || ''} ${e.nome} ${e.marca || ''} ${e.tamanho || ''} ${
-      e.localizacao || ''
-    }`
+    return `${e.codigo || ''} ${e.codigo_barras || ''} ${e.ca || ''} ${e.nome} ${
+      e.marca || ''
+    } ${e.tamanho || ''} ${e.localizacao || ''}`
       .toLowerCase()
       .includes(query);
   });
@@ -473,7 +474,7 @@ function renderCatalogoMarkup(state) {
             type="search"
             id="filter-epi-search"
             class="input input--search"
-            placeholder="Buscar EPI por nome, marca, CA, código, tamanho ou localização..."
+            placeholder="Buscar EPI por nome, marca, CA, código ou código de barras..."
             value="${escapeHtml(state.filters.epiSearch || '')}"
           />
         </div>
@@ -1572,7 +1573,7 @@ function openEpiModal(existing, ctx, initialTab = 'dados') {
             <form id="epi-form" class="form-stack modal-tab-form">
               <div class="catalog-form-grid">
                 <div class="form-stack">
-                  <div class="form-row">
+                  <div class="form-row form-row--3">
                     <div class="field">
                       <label for="epi-ca" class="field__label">CA (Certificado de Aprovação)</label>
                       <input type="text" id="epi-ca" class="input mono" placeholder="Ex: CA 31469" value="${escapeHtml(
@@ -1583,6 +1584,12 @@ function openEpiModal(existing, ctx, initialTab = 'dados') {
                       <label for="epi-codigo" class="field__label">Código Interno</label>
                       <input type="text" id="epi-codigo" class="input mono" placeholder="Ex: EPI-001" value="${escapeHtml(
                         existing ? existing.codigo || '' : ''
+                      )}" />
+                    </div>
+                    <div class="field">
+                      <label for="epi-codigo-barras" class="field__label">Código de Barras</label>
+                      <input type="text" id="epi-codigo-barras" class="input mono" placeholder="Ex: 7891234567890" value="${escapeHtml(
+                        existing ? existing.codigo_barras || '' : ''
                       )}" />
                     </div>
                   </div>
@@ -2166,6 +2173,7 @@ function openEpiModal(existing, ctx, initialTab = 'dados') {
             {
               ca: modal.querySelector('#epi-ca').value,
               codigo: modal.querySelector('#epi-codigo').value,
+              codigo_barras: modal.querySelector('#epi-codigo-barras').value,
               nome: modal.querySelector('#epi-nome').value,
               marca: modal.querySelector('#epi-marca').value,
               tamanho: modal.querySelector('#epi-tamanho').value,
@@ -2196,132 +2204,456 @@ function openEpiModal(existing, ctx, initialTab = 'dados') {
   });
 }
 
+function filterEpisList(epis, rawQuery) {
+  const q = normalizeSearchText(rawQuery);
+  if (!q) return epis.slice(0, 40);
+
+  const scored = [];
+  for (const e of epis) {
+    const codeNorm = normalizeSearchText(e.codigo);
+    const barcodeNorm = normalizeSearchText(e.codigo_barras);
+    const caNorm = normalizeSearchText(e.ca);
+    const nameNorm = normalizeSearchText(e.nome);
+    const marcaNorm = normalizeSearchText(e.marca);
+    const tamNorm = normalizeSearchText(e.tamanho);
+
+    let score = 0;
+    if (
+      (barcodeNorm && barcodeNorm === q) ||
+      (codeNorm && codeNorm === q) ||
+      (caNorm && caNorm === q)
+    ) {
+      score = 100;
+    } else if (
+      (barcodeNorm && barcodeNorm.startsWith(q)) ||
+      (codeNorm && codeNorm.startsWith(q)) ||
+      (caNorm && caNorm.startsWith(q))
+    ) {
+      score = 80;
+    } else if (nameNorm.startsWith(q)) {
+      score = 65;
+    } else if (
+      nameNorm.includes(q) ||
+      codeNorm.includes(q) ||
+      barcodeNorm.includes(q) ||
+      caNorm.includes(q) ||
+      marcaNorm.includes(q) ||
+      tamNorm.includes(q)
+    ) {
+      score = 40;
+    }
+    if (score > 0) scored.push({ e, score });
+  }
+
+  scored.sort((a, b) =>
+    b.score !== a.score ? b.score - a.score : a.e.nome.localeCompare(b.e.nome, 'pt-BR')
+  );
+  return scored.slice(0, 35).map((entry) => entry.e);
+}
+
 function openEntradaEpiModal(preselectedEpiId, ctx) {
   const epis = ctx.state.epis || [];
   if (epis.length === 0) {
     showToast('Cadastre pelo menos um EPI no Catálogo primeiro.', 'warning');
     return;
   }
-  const preselectedObj = epis.find((e) => e.id === preselectedEpiId) || null;
-  const initialUnitPrice =
-    preselectedObj && Number(preselectedObj.valor_unitario) > 0
-      ? Number(preselectedObj.valor_unitario).toFixed(2)
-      : '';
+
+  const epiById = new Map(epis.map((e) => [e.id, e]));
   const defaultDateInput = toLocalDateTimeInput();
+  let itemSeq = 0;
+  let entradaFornecedor = '';
+  let entradaObservacao = '';
+  const selectedFiles = [];
+  const itemsState = [];
+  let activeItemUid = null;
+  let editingQtyUid = null;
+  let editingPriceUid = null;
 
   openModal({
-    title: 'Registrar Entrada de EPI',
-    subtitle: 'O saldo e o histórico de gastos de SMS serão atualizados automaticamente.',
+    title: 'Entrada de EPI',
+    subtitle: '',
     size: 'full',
     bodyHtml: `
-      <form id="epi-ent-form" class="form-stack fullscreen-form">
-        <div class="field">
-          <label for="epi-ent-item" class="field__label">EPI *</label>
-          <select id="epi-ent-item" class="input" required>
-            <option value="">Selecione o EPI...</option>
-            ${epis
-              .map(
-                (e) => `
-              <option value="${escapeHtml(e.id)}" ${
-                  preselectedEpiId === e.id ? 'selected' : ''
-                }>
-                ${escapeHtml(e.nome)}${e.marca ? ` • ${escapeHtml(e.marca)}` : ''}${
-                  e.tamanho ? ` (${escapeHtml(e.tamanho)})` : ''
-                } — Saldo: ${escapeHtml(
-                  formatNumber(e.quantidade_atual)
-                )} ${escapeHtml(e.unidade || 'un')}
-              </option>
-            `
-              )
-              .join('')}
-          </select>
-        </div>
-        <div class="form-row form-row--3">
-          <div class="field">
-            <label for="epi-ent-qty" class="field__label">Quantidade *</label>
-            <input type="number" id="epi-ent-qty" class="input mono" step="any" min="0.01" placeholder="Ex: 100" required />
+      <form id="epi-ent-form" class="saida-pdv-form" data-custom-enter-zone="1" novalidate>
+        <!-- TOP NAV FIXA -->
+        <nav class="saida-topnav" aria-label="Ações da Entrada de EPI">
+          <div class="saida-topnav__left">
+            <button type="button" class="saida-topnav__btn" id="epient-nav-voltar" title="Voltar (Esc)">
+              <span class="btn__icon">${ICONS.arrowLeft}</span>
+              <span>Voltar</span>
+            </button>
+
+            <button type="button" class="saida-topnav__btn" id="epient-nav-obs" title="Observação da entrada (F4)">
+              <span class="btn__icon">${ICONS.note}</span>
+              <span>Observação</span>
+              <span class="saida-topnav__dot" id="epient-obs-dot" hidden></span>
+              <kbd class="kbd-hint hide-sm">F4</kbd>
+            </button>
+
+            <div class="saida-topnav__colab-group">
+              <button type="button" class="saida-topnav__btn" id="epient-nav-forn" title="Informar Fornecedor / NF (F5)">
+                <span class="btn__icon">${ICONS.truck}</span>
+                <span>Fornecedor</span>
+                <kbd class="kbd-hint hide-sm">F5</kbd>
+              </button>
+              <div class="saida-topnav__colab-name" id="epient-selected-forn" aria-live="polite"></div>
+            </div>
+
+            <label class="saida-topnav__btn" id="epient-nav-fotos-label" title="Anexar fotos da entrada / NF">
+              <span class="btn__icon">${ICONS.camera}</span>
+              <span>Fotos</span>
+              <span class="count-pill" id="epient-fotos-count" hidden>0</span>
+              <input type="file" id="epient-fotos-input" accept="image/*" multiple hidden />
+            </label>
           </div>
-          <div class="field">
-            <label for="epi-ent-valor" class="field__label">Valor Unitário (R$)</label>
-            <input type="number" id="epi-ent-valor" class="input mono" step="0.01" min="0" placeholder="Ex: 5.00" value="${escapeHtml(
-              initialUnitPrice
-            )}" />
+
+          <div class="saida-topnav__right">
+            <div class="saida-config-anchor">
+              <button
+                type="button"
+                class="icon-btn saida-topnav__more"
+                id="epient-nav-config"
+                aria-label="Configurações da entrada de EPI"
+                aria-haspopup="true"
+                aria-expanded="false"
+                title="Configurações"
+              >
+                ${ICONS.moreVertical}
+              </button>
+
+              <div class="saida-config-menu" id="epient-config-menu" hidden>
+                <div class="saida-config-menu__section">
+                  <label for="epient-data" class="field__label">Data / Hora da Entrada</label>
+                  <input
+                    type="datetime-local"
+                    id="epient-data"
+                    class="input"
+                    value="${escapeHtml(defaultDateInput)}"
+                  />
+                </div>
+                <div class="saida-config-menu__divider"></div>
+                <div class="saida-config-menu__section">
+                  <span class="field__label">Atalhos rápidos</span>
+                  <ul class="saida-shortcuts-list">
+                    <li><span>Focar busca de EPI</span><kbd class="kbd-hint">Ctrl+Enter</kbd></li>
+                    <li><span>Selecionar / Avançar / Add</span><kbd class="kbd-hint">Enter</kbd></li>
+                    <li><span>Observação</span><kbd class="kbd-hint">F4</kbd></li>
+                    <li><span>Fornecedor / NF</span><kbd class="kbd-hint">F5</kbd></li>
+                    <li><span>Finalizar entrada</span><kbd class="kbd-hint">F2</kbd></li>
+                  </ul>
+                </div>
+                <div class="saida-config-menu__divider"></div>
+                <button type="button" class="saida-config-menu__action saida-config-menu__action--danger" id="epient-config-clear">
+                  <span class="btn__icon">${ICONS.trash}</span>
+                  <span>Limpar itens da entrada</span>
+                </button>
+              </div>
+            </div>
           </div>
-          <div class="field">
-            <label for="epi-ent-data" class="field__label">Data / Hora</label>
-            <input type="datetime-local" id="epi-ent-data" class="input" value="${defaultDateInput}" required />
+        </nav>
+
+        <!-- BOX FIXA: ADICIONAR EPI -->
+        <div class="saida-addbar">
+          <div class="saida-addbar__row">
+            <div class="saida-addbar__search-wrap">
+              <span class="search-box__icon">${ICONS.search}</span>
+              <input
+                type="text"
+                id="epient-item-search"
+                class="input input--search saida-addbar__search-input"
+                placeholder="Adicionar EPI (código interno, CA, código de barras ou nome)..."
+                autocomplete="off"
+                spellcheck="false"
+                data-custom-enter="1"
+              />
+              <kbd class="kbd-hint saida-addbar__kbd hide-sm">Ctrl+Enter</kbd>
+              <div class="saida-ac-dropdown" id="epient-ac-dropdown" role="listbox" hidden></div>
+            </div>
+
+            <div class="saida-addbar__qty-wrap">
+              <input
+                type="number"
+                id="epient-item-qty"
+                class="input mono saida-addbar__qty-input"
+                step="any"
+                min="0.01"
+                placeholder="Qtd."
+                aria-label="Quantidade de entrada"
+                data-custom-enter="1"
+              />
+              <span class="saida-addbar__unit mono" id="epient-item-unit">un</span>
+            </div>
+
+            <div class="saida-addbar__price-wrap">
+              <span class="saida-addbar__price-prefix">R$</span>
+              <input
+                type="number"
+                id="epient-item-price"
+                class="input mono saida-addbar__price-input"
+                step="0.01"
+                min="0"
+                placeholder="0,00"
+                aria-label="Valor unitário em reais"
+                title="Valor unitário (opcional)"
+                data-custom-enter="1"
+              />
+            </div>
+
+            <button
+              type="button"
+              class="btn btn--success saida-addbar__confirm"
+              id="epient-item-confirm"
+              title="Adicionar EPI à entrada (Enter)"
+            >
+              <span class="btn__icon">${ICONS.plus}</span>
+              <span class="hide-sm">Adicionar</span>
+            </button>
+          </div>
+          <div class="saida-addbar__status" id="epient-addbar-hint" aria-live="polite"></div>
+        </div>
+
+        <!-- ÁREA PRINCIPAL: LISTA DE EPIS (ESQUERDA) + DETALHES / FOTOS (DIREITA) -->
+        <div class="saida-workspace">
+          <div class="saida-items-pane">
+            <div class="saida-items-pane__head">
+              <span class="field__label">EPIs da Entrada</span>
+              <div class="row-actions">
+                <span class="entrada-total-pill mono" id="epient-total-pill" hidden>R$ 0,00</span>
+                <span class="saida-items__count" id="epient-items-count">0 EPIs</span>
+              </div>
+            </div>
+            <div class="saida-clean-list" id="epient-items-list"></div>
+          </div>
+
+          <aside class="nota-split__right saida-inspector-pane" aria-label="Detalhes e fotos da entrada de EPI">
+            <div class="material-inspector" id="epient-inspector">
+              <div class="material-inspector__head">
+                <div>
+                  <span class="material-inspector__eyebrow" id="epient-insp-eyebrow">Nenhum EPI selecionado</span>
+                  <h3 class="material-inspector__title" id="epient-insp-title">Adicione um EPI acima</h3>
+                </div>
+                <span class="tag" id="epient-insp-ca" style="display: none;"></span>
+              </div>
+
+              <div class="entrada-saldo-card" id="epient-insp-saldo" style="display: none;"></div>
+              <div class="material-inspector__meta" id="epient-insp-meta" style="display: none;"></div>
+
+              <div class="material-inspector__section">
+                <div class="material-inspector__section-head">
+                  <span class="field__label">Foto do EPI (Catálogo)</span>
+                </div>
+                <div class="material-inspector__photo-stage" id="epient-insp-photo-stage">
+                  <div class="material-inspector__photo-empty">
+                    <span class="material-inspector__photo-icon">${ICONS.epi}</span>
+                    <strong>Nenhum EPI selecionado</strong>
+                    <span>Adicione um EPI acima para ver a foto e o novo saldo no catálogo.</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="material-inspector__section">
+                <div class="material-inspector__section-head">
+                  <span class="field__label">Fotos da Entrada / Nota Fiscal</span>
+                  <label class="btn btn--secondary btn--xs" style="cursor: pointer;">
+                    <span class="btn__icon">${ICONS.images}</span>
+                    <span>Anexar</span>
+                    <input type="file" id="epient-fotos-input-side" accept="image/*" multiple hidden />
+                  </label>
+                </div>
+                <div class="photo-thumbs" id="epient-thumbs"></div>
+                <span class="field__hint" id="epient-thumbs-empty">Nenhuma foto anexada. Toque em "Anexar" ou "Fotos" na barra superior.</span>
+              </div>
+            </div>
+          </aside>
+        </div>
+
+        <div id="epient-feedback" class="form-feedback saida-pdv-feedback"></div>
+
+        <!-- RODAPÉ FIXO -->
+        <div class="modal__footer saida-pdv-footer">
+          <div class="saida-pdv-footer__hints hide-sm">
+            <span><kbd class="kbd-hint">Ctrl+Enter</kbd> Buscar EPI</span>
+            <span><kbd class="kbd-hint">F4</kbd> Observação</span>
+            <span><kbd class="kbd-hint">F5</kbd> Fornecedor</span>
+            <span><kbd class="kbd-hint">F2</kbd> Finalizar</span>
+          </div>
+          <button type="submit" class="btn btn--success" id="epient-submit">
+            <span id="epient-submit-label">Finalizar Entrada</span>
+            <kbd class="kbd-hint hide-sm">F2</kbd>
+          </button>
+        </div>
+
+        <!-- SUB-OVERLAY: FORNECEDOR / NF (F5) -->
+        <div class="saida-suboverlay saida-suboverlay--center" id="epient-forn-overlay" hidden>
+          <div class="saida-suboverlay__card saida-suboverlay__card--sm" role="dialog" aria-modal="true" aria-label="Fornecedor ou Nota Fiscal">
+            <div class="saida-suboverlay__head">
+              <div>
+                <h3 class="saida-suboverlay__title">Fornecedor / Nota Fiscal</h3>
+                <p class="saida-suboverlay__sub">Informe a origem ou o número da NF desta compra</p>
+              </div>
+              <button type="button" class="icon-btn" id="epient-forn-close" aria-label="Fechar fornecedor">
+                ${ICONS.close}
+              </button>
+            </div>
+            <div class="saida-suboverlay__body">
+              <input
+                type="text"
+                id="epient-forn-input"
+                class="input"
+                placeholder="Ex: SegurMax — NF 2210"
+                autocomplete="off"
+                data-custom-enter="1"
+              />
+            </div>
+            <div class="saida-suboverlay__foot">
+              <button type="button" class="btn btn--ghost btn--sm" id="epient-forn-clear">Limpar</button>
+              <button type="button" class="btn btn--primary btn--sm" id="epient-forn-save">Concluir</button>
+            </div>
           </div>
         </div>
 
-        <div class="calc-total-bar">
-          <span>Valor total desta compra</span>
-          <strong class="mono" id="epi-ent-total-val">R$ 0,00</strong>
-        </div>
-
-        <div class="field">
-          <label for="epi-ent-forn" class="field__label">Fornecedor / NF</label>
-          <input type="text" id="epi-ent-forn" class="input" placeholder="Ex: SegurMax — NF 2210" />
-        </div>
-        <div class="field">
-          <label for="epi-ent-obs" class="field__label">Observação</label>
-          <textarea id="epi-ent-obs" class="input textarea" rows="2"></textarea>
-        </div>
-
-        <div class="field">
-          <label for="epi-ent-fotos" class="field__label">Fotos da Entrada / Nota Fiscal (uma ou mais da galeria)</label>
-          <input
-            type="file"
-            id="epi-ent-fotos"
-            class="input input--file"
-            accept="image/*"
-            multiple
-          />
-          <span class="field__hint">Toque para selecionar uma ou várias imagens da galeria do celular.</span>
-          <div class="photo-thumbs" id="epi-ent-thumbs"></div>
-        </div>
-
-        <div id="epi-ent-fb" class="form-feedback"></div>
-        <div class="modal__footer">
-          <button type="button" class="btn btn--secondary" id="epi-ent-cancel">Cancelar</button>
-          <button type="submit" class="btn btn--success" id="epi-ent-submit">Confirmar Entrada</button>
+        <!-- SUB-OVERLAY: OBSERVAÇÃO DA ENTRADA (F4) -->
+        <div class="saida-suboverlay saida-suboverlay--center" id="epient-obs-overlay" hidden>
+          <div class="saida-suboverlay__card saida-suboverlay__card--sm" role="dialog" aria-modal="true" aria-label="Observação da Entrada">
+            <div class="saida-suboverlay__head">
+              <div>
+                <h3 class="saida-suboverlay__title">Observação da Entrada</h3>
+                <p class="saida-suboverlay__sub">Reposição, lote, validade ou anotações gerais</p>
+              </div>
+              <button type="button" class="icon-btn" id="epient-obs-close" aria-label="Fechar observação">
+                ${ICONS.close}
+              </button>
+            </div>
+            <div class="saida-suboverlay__body">
+              <textarea
+                id="epient-obs-input"
+                class="input textarea"
+                rows="4"
+                placeholder="Ex: Compra mensal SMS, lote 2026..."
+                data-custom-enter="1"
+              ></textarea>
+            </div>
+            <div class="saida-suboverlay__foot">
+              <button type="button" class="btn btn--ghost btn--sm" id="epient-obs-clear">Limpar</button>
+              <button type="button" class="btn btn--primary btn--sm" id="epient-obs-save">Concluir</button>
+            </div>
+          </div>
         </div>
       </form>
     `,
     onMount(modal) {
-      modal.querySelector('#epi-ent-cancel').addEventListener('click', () => closeModal());
-      const itemSel = modal.querySelector('#epi-ent-item');
-      const qtyInput = modal.querySelector('#epi-ent-qty');
-      const valorInput = modal.querySelector('#epi-ent-valor');
-      const totalValEl = modal.querySelector('#epi-ent-total-val');
-      const fotosInput = modal.querySelector('#epi-ent-fotos');
-      const thumbsEl = modal.querySelector('#epi-ent-thumbs');
+      modal.dataset.f2Submit = '1';
+      modal.classList.add('modal--saida-pdv');
 
-      const selectedFiles = [];
+      const form = modal.querySelector('#epi-ent-form');
+      const voltarBtn = modal.querySelector('#epient-nav-voltar');
+      const obsNavBtn = modal.querySelector('#epient-nav-obs');
+      const obsDotEl = modal.querySelector('#epient-obs-dot');
+      const fornNavBtn = modal.querySelector('#epient-nav-forn');
+      const selectedFornEl = modal.querySelector('#epient-selected-forn');
+      const fotosCountEl = modal.querySelector('#epient-fotos-count');
+      const fotosNavLabel = modal.querySelector('#epient-nav-fotos-label');
+      const fotosInputTop = modal.querySelector('#epient-fotos-input');
+      const fotosInputSide = modal.querySelector('#epient-fotos-input-side');
+      const thumbsEl = modal.querySelector('#epient-thumbs');
+      const thumbsEmptyEl = modal.querySelector('#epient-thumbs-empty');
+      const configNavBtn = modal.querySelector('#epient-nav-config');
+      const configMenu = modal.querySelector('#epient-config-menu');
+      const configClearBtn = modal.querySelector('#epient-config-clear');
+      const dataInput = modal.querySelector('#epient-data');
 
-      const updateTotal = () => {
-        const qty = Number(qtyInput.value) || 0;
-        const unit = Number(valorInput.value) || 0;
-        totalValEl.textContent = formatCurrency(qty * unit);
+      const searchInput = modal.querySelector('#epient-item-search');
+      const acDropdown = modal.querySelector('#epient-ac-dropdown');
+      const qtyInput = modal.querySelector('#epient-item-qty');
+      const priceInput = modal.querySelector('#epient-item-price');
+      const unitLabelEl = modal.querySelector('#epient-item-unit');
+      const confirmItemBtn = modal.querySelector('#epient-item-confirm');
+      const addbarHintEl = modal.querySelector('#epient-addbar-hint');
+
+      const listEl = modal.querySelector('#epient-items-list');
+      const countEl = modal.querySelector('#epient-items-count');
+      const totalPillEl = modal.querySelector('#epient-total-pill');
+      const submitBtn = modal.querySelector('#epient-submit');
+      const submitLabelEl = modal.querySelector('#epient-submit-label');
+      const feedback = modal.querySelector('#epient-feedback');
+
+      const fornOverlay = modal.querySelector('#epient-forn-overlay');
+      const fornCloseBtn = modal.querySelector('#epient-forn-close');
+      const fornInput = modal.querySelector('#epient-forn-input');
+      const fornClearBtn = modal.querySelector('#epient-forn-clear');
+      const fornSaveBtn = modal.querySelector('#epient-forn-save');
+
+      const obsOverlay = modal.querySelector('#epient-obs-overlay');
+      const obsCloseBtn = modal.querySelector('#epient-obs-close');
+      const obsInput = modal.querySelector('#epient-obs-input');
+      const obsClearBtn = modal.querySelector('#epient-obs-clear');
+      const obsSaveBtn = modal.querySelector('#epient-obs-save');
+
+      const inspEyebrow = modal.querySelector('#epient-insp-eyebrow');
+      const inspTitle = modal.querySelector('#epient-insp-title');
+      const inspCa = modal.querySelector('#epient-insp-ca');
+      const inspSaldo = modal.querySelector('#epient-insp-saldo');
+      const inspMeta = modal.querySelector('#epient-insp-meta');
+      const inspPhotoStage = modal.querySelector('#epient-insp-photo-stage');
+
+      let selectedEpi = null;
+      let acResults = [];
+      let acActiveIdx = 0;
+      let acOpen = false;
+
+      const revokeAllFiles = () => {
+        selectedFiles.forEach((f) => URL.revokeObjectURL(f.previewUrl));
       };
 
-      itemSel.addEventListener('change', () => {
-        const chosen = epis.find((e) => e.id === itemSel.value);
-        if (chosen && Number(chosen.valor_unitario) > 0) {
-          valorInput.value = Number(chosen.valor_unitario).toFixed(2);
-        } else if (chosen) {
-          valorInput.value = '';
-        }
-        updateTotal();
-      });
-      qtyInput.addEventListener('input', updateTotal);
-      valorInput.addEventListener('input', updateTotal);
-      updateTotal();
+      const focusItemSearch = (selectAll = true) => {
+        requestAnimationFrame(() => {
+          searchInput.focus();
+          if (selectAll && typeof searchInput.select === 'function') {
+            searchInput.select();
+          }
+        });
+      };
+
+      const getAddedQtyForEpi = (epiId) =>
+        itemsState.reduce(
+          (acc, item) =>
+            item.epi_id === epiId ? Number((acc + item.quantidade).toFixed(2)) : acc,
+          0
+        );
+
+      const setAddbarHint = (text = '', isError = false) => {
+        addbarHintEl.textContent = text;
+        addbarHintEl.className = isError
+          ? 'saida-addbar__status saida-addbar__status--error'
+          : 'saida-addbar__status';
+      };
+
+      const renderTopNavState = () => {
+        const hasObs = Boolean(entradaObservacao && entradaObservacao.trim());
+        obsDotEl.hidden = !hasObs;
+        obsNavBtn.classList.toggle('saida-topnav__btn--filled', hasObs);
+
+        const hasForn = Boolean(entradaFornecedor && entradaFornecedor.trim());
+        fornNavBtn.classList.toggle('saida-topnav__btn--filled', hasForn);
+        selectedFornEl.innerHTML = hasForn
+          ? `<span class="saida-colab-chip"><span class="saida-colab-chip__name">${escapeHtml(
+              entradaFornecedor
+            )}</span></span>`
+          : '';
+
+        fotosCountEl.textContent = String(selectedFiles.length);
+        fotosCountEl.hidden = selectedFiles.length === 0;
+        fotosNavLabel.classList.toggle('saida-topnav__btn--filled', selectedFiles.length > 0);
+      };
 
       const renderThumbs = () => {
+        renderTopNavState();
         if (selectedFiles.length === 0) {
           thumbsEl.innerHTML = '';
+          thumbsEmptyEl.style.display = 'block';
           return;
         }
+        thumbsEmptyEl.style.display = 'none';
         thumbsEl.innerHTML = selectedFiles
           .map(
             (item, idx) => `
@@ -2346,65 +2678,866 @@ function openEntradaEpiModal(preselectedEpiId, ctx) {
         });
       };
 
-      fotosInput.addEventListener('change', () => {
-        const files = Array.from(fotosInput.files || []);
-        files.forEach((file) => {
+      const handleFilesAdded = (fileList) => {
+        Array.from(fileList || []).forEach((file) => {
           if (file.type && file.type.startsWith('image/')) {
             selectedFiles.push({ file, previewUrl: URL.createObjectURL(file) });
           }
         });
-        fotosInput.value = '';
         renderThumbs();
+      };
+
+      fotosInputTop.addEventListener('change', () => {
+        handleFilesAdded(fotosInputTop.files);
+        fotosInputTop.value = '';
+      });
+      fotosInputSide.addEventListener('change', () => {
+        handleFilesAdded(fotosInputSide.files);
+        fotosInputSide.value = '';
       });
 
-      modal.querySelector('#epi-ent-form').addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const fb = modal.querySelector('#epi-ent-fb');
-        const btn = modal.querySelector('#epi-ent-submit');
-        fb.className = 'form-feedback';
-        fb.textContent = '';
-        btn.disabled = true;
-        btn.textContent =
+      const setConfigMenuOpen = (open) => {
+        configMenu.hidden = !open;
+        configNavBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        configNavBtn.classList.toggle('saida-topnav__more--open', open);
+      };
+
+      configNavBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setConfigMenuOpen(configMenu.hidden);
+      });
+      modal.addEventListener('click', (e) => {
+        if (!configMenu.hidden && !e.target.closest('.saida-config-anchor')) {
+          setConfigMenuOpen(false);
+        }
+      });
+      configClearBtn.addEventListener('click', () => {
+        setConfigMenuOpen(false);
+        itemsState.length = 0;
+        activeItemUid = null;
+        editingQtyUid = null;
+        editingPriceUid = null;
+        renderItemsAndInspector();
+        focusItemSearch(false);
+      });
+
+      // ---- FORNECEDOR OVERLAY (F5) ----
+
+      const openFornOverlay = () => {
+        setConfigMenuOpen(false);
+        if (!obsOverlay.hidden) closeObsOverlay(true, false);
+        fornInput.value = entradaFornecedor;
+        fornOverlay.hidden = false;
+        requestAnimationFrame(() => {
+          fornInput.focus();
+          fornInput.select();
+        });
+      };
+
+      const closeFornOverlay = (save = true, returnFocus = true) => {
+        if (save) {
+          entradaFornecedor = fornInput.value.trim();
+          renderTopNavState();
+        }
+        fornOverlay.hidden = true;
+        if (returnFocus) focusItemSearch(false);
+      };
+
+      fornNavBtn.addEventListener('click', () => openFornOverlay());
+      fornCloseBtn.addEventListener('click', () => closeFornOverlay(true, true));
+      fornSaveBtn.addEventListener('click', () => closeFornOverlay(true, true));
+      fornClearBtn.addEventListener('click', () => {
+        fornInput.value = '';
+        entradaFornecedor = '';
+        renderTopNavState();
+        fornInput.focus();
+      });
+      fornOverlay.addEventListener('click', (e) => {
+        if (e.target === fornOverlay) closeFornOverlay(true, true);
+      });
+      fornInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          closeFornOverlay(true, true);
+        }
+      });
+
+      // ---- OBSERVAÇÃO OVERLAY (F4) ----
+
+      const openObsOverlay = () => {
+        setConfigMenuOpen(false);
+        if (!fornOverlay.hidden) closeFornOverlay(true, false);
+        obsInput.value = entradaObservacao;
+        obsOverlay.hidden = false;
+        requestAnimationFrame(() => {
+          obsInput.focus();
+          obsInput.setSelectionRange(obsInput.value.length, obsInput.value.length);
+        });
+      };
+
+      const closeObsOverlay = (save = true, returnFocus = true) => {
+        if (save) {
+          entradaObservacao = obsInput.value.trim();
+          renderTopNavState();
+        }
+        obsOverlay.hidden = true;
+        if (returnFocus) focusItemSearch(false);
+      };
+
+      obsNavBtn.addEventListener('click', () => openObsOverlay());
+      obsCloseBtn.addEventListener('click', () => closeObsOverlay(true, true));
+      obsSaveBtn.addEventListener('click', () => closeObsOverlay(true, true));
+      obsClearBtn.addEventListener('click', () => {
+        obsInput.value = '';
+        entradaObservacao = '';
+        renderTopNavState();
+        obsInput.focus();
+      });
+      obsOverlay.addEventListener('click', (e) => {
+        if (e.target === obsOverlay) closeObsOverlay(true, true);
+      });
+
+      // ---- AUTOCOMPLETE EPIS ----
+
+      const closeAutocomplete = () => {
+        acOpen = false;
+        acDropdown.hidden = true;
+      };
+
+      const renderAutocomplete = () => {
+        const raw = searchInput.value;
+        acResults = filterEpisList(epis, raw);
+        if (acActiveIdx >= acResults.length) acActiveIdx = 0;
+        if (acActiveIdx < 0) acActiveIdx = 0;
+
+        if (acResults.length === 0) {
+          acDropdown.innerHTML = `<div class="saida-ac-empty">Nenhum EPI encontrado para "${escapeHtml(
+            raw
+          )}".</div>`;
+          acDropdown.hidden = false;
+          acOpen = true;
+          return;
+        }
+
+        acDropdown.innerHTML = acResults
+          .map((e, idx) => {
+            const codes = [
+              e.ca ? e.ca : null,
+              e.codigo ? `Cód: ${e.codigo}` : null,
+              e.codigo_barras ? `EAN: ${e.codigo_barras}` : null,
+            ]
+              .filter(Boolean)
+              .join(' • ');
+            return `
+              <button
+                type="button"
+                role="option"
+                class="saida-ac-option ${idx === acActiveIdx ? 'saida-ac-option--active' : ''}"
+                data-ac-idx="${idx}"
+              >
+                <div class="saida-ac-option__main">
+                  <span class="cell-primary name-with-badge">
+                    <span>${escapeHtml(e.nome)}${
+              e.tamanho ? ` (${escapeHtml(e.tamanho)})` : ''
+            }</span>
+                    ${renderMarcaInline(e.marca)}
+                  </span>
+                  ${
+                    codes
+                      ? `<span class="cell-secondary mono saida-ac-option__codes">${escapeHtml(
+                          codes
+                        )}</span>`
+                      : ''
+                  }
+                </div>
+                <span class="mono saida-ac-option__stock">
+                  Saldo: ${escapeHtml(formatNumber(e.quantidade_atual))} ${escapeHtml(
+              e.unidade || 'un'
+            )}
+                </span>
+              </button>
+            `;
+          })
+          .join('');
+
+        acDropdown.hidden = false;
+        acOpen = true;
+
+        acDropdown.querySelectorAll('[data-ac-idx]').forEach((btn) => {
+          btn.addEventListener('mousedown', (ev) => {
+            ev.preventDefault();
+            const chosen = acResults[Number(btn.dataset.acIdx)];
+            if (chosen) chooseEpiForQty(chosen);
+          });
+        });
+
+        const activeOpt = acDropdown.querySelector('.saida-ac-option--active');
+        if (activeOpt && typeof activeOpt.scrollIntoView === 'function') {
+          activeOpt.scrollIntoView({ block: 'nearest' });
+        }
+      };
+
+      const chooseEpiForQty = (epi) => {
+        selectedEpi = epi;
+        searchInput.value = `${epi.nome}${epi.tamanho ? ` (${epi.tamanho})` : ''}`;
+        unitLabelEl.textContent = epi.unidade || 'un';
+        priceInput.value =
+          Number(epi.valor_unitario) > 0 ? Number(epi.valor_unitario).toFixed(2) : '';
+        closeAutocomplete();
+        setAddbarHint(
+          `Selecionado: ${epi.nome}${epi.marca ? ` (${epi.marca})` : ''} — Saldo atual: ${formatNumber(
+            epi.quantidade_atual
+          )} ${epi.unidade || 'un'}`
+        );
+        if (!qtyInput.value) qtyInput.value = '1';
+        qtyInput.focus();
+        qtyInput.select();
+      };
+
+      const commitCurrentItem = () => {
+        if (!selectedEpi) {
+          const matches = filterEpisList(epis, searchInput.value);
+          if (searchInput.value.trim() && matches.length > 0) {
+            selectedEpi = matches[0];
+          }
+        }
+        if (!selectedEpi) {
+          setAddbarHint('Selecione um EPI antes de adicionar.', true);
+          focusItemSearch(false);
+          return;
+        }
+
+        const qty = Number(qtyInput.value);
+        if (!Number.isFinite(qty) || qty <= 0) {
+          setAddbarHint('Informe uma quantidade válida maior que zero.', true);
+          qtyInput.focus();
+          qtyInput.select();
+          return;
+        }
+
+        const unitPrice = Math.max(0, Number(Number(priceInput.value || 0).toFixed(2)) || 0);
+
+        itemSeq += 1;
+        const newUid = String(itemSeq);
+        itemsState.push({
+          uid: newUid,
+          epi_id: selectedEpi.id,
+          quantidade: Number(qty.toFixed(2)),
+          valor_unitario: unitPrice,
+        });
+
+        activeItemUid = newUid;
+        selectedEpi = null;
+        searchInput.value = '';
+        qtyInput.value = '';
+        priceInput.value = '';
+        unitLabelEl.textContent = 'un';
+        closeAutocomplete();
+        setAddbarHint('');
+        feedback.className = 'form-feedback saida-pdv-feedback';
+        feedback.textContent = '';
+
+        renderItemsAndInspector();
+        focusItemSearch(false);
+      };
+
+      searchInput.addEventListener('input', () => {
+        selectedEpi = null;
+        unitLabelEl.textContent = 'un';
+        setAddbarHint('');
+        acActiveIdx = 0;
+        if (searchInput.value.trim().length > 0) {
+          renderAutocomplete();
+        } else {
+          closeAutocomplete();
+        }
+      });
+      searchInput.addEventListener('focus', () => {
+        if (!selectedEpi && searchInput.value.trim().length > 0) {
+          renderAutocomplete();
+        }
+      });
+      searchInput.addEventListener('blur', () => {
+        setTimeout(() => closeAutocomplete(), 120);
+      });
+      searchInput.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          if (!acOpen) {
+            acActiveIdx = 0;
+            renderAutocomplete();
+          } else if (acResults.length > 0) {
+            acActiveIdx = (acActiveIdx + 1) % acResults.length;
+            renderAutocomplete();
+          }
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (acOpen && acResults.length > 0) {
+            acActiveIdx = (acActiveIdx - 1 + acResults.length) % acResults.length;
+            renderAutocomplete();
+          }
+        } else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          const expectedLabel = selectedEpi
+            ? `${selectedEpi.nome}${selectedEpi.tamanho ? ` (${selectedEpi.tamanho})` : ''}`
+            : '';
+          if (selectedEpi && searchInput.value.trim() === expectedLabel) {
+            if (!qtyInput.value) qtyInput.value = '1';
+            qtyInput.focus();
+            qtyInput.select();
+            return;
+          }
+          const raw = searchInput.value.trim();
+          if (!raw) {
+            acActiveIdx = 0;
+            renderAutocomplete();
+            return;
+          }
+          const matches = acOpen ? acResults : filterEpisList(epis, raw);
+          const chosen = matches[acActiveIdx] || matches[0];
+          if (chosen) {
+            chooseEpiForQty(chosen);
+          } else {
+            setAddbarHint(`Nenhum EPI encontrado para "${raw}".`, true);
+          }
+        }
+      });
+
+      qtyInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          priceInput.focus();
+          priceInput.select();
+        }
+      });
+
+      priceInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          commitCurrentItem();
+        }
+      });
+
+      confirmItemBtn.addEventListener('click', () => commitCurrentItem());
+
+      // ---- INSPECTOR & LISTA LIMPA ----
+
+      const renderInspector = () => {
+        const activeItem = itemsState.find((i) => i.uid === activeItemUid) || null;
+        if (!activeItem) {
+          inspEyebrow.textContent = 'Nenhum EPI selecionado';
+          inspTitle.textContent = 'Adicione um EPI acima';
+          inspCa.style.display = 'none';
+          inspSaldo.style.display = 'none';
+          inspMeta.style.display = 'none';
+          inspPhotoStage.innerHTML = `
+            <div class="material-inspector__photo-empty">
+              <span class="material-inspector__photo-icon">${ICONS.epi}</span>
+              <strong>Nenhum EPI selecionado</strong>
+              <span>Adicione um EPI na barra acima para ver a foto e o novo saldo em estoque.</span>
+            </div>
+          `;
+          return;
+        }
+
+        const itemIdx = itemsState.indexOf(activeItem);
+        const epi = epiById.get(activeItem.epi_id) || null;
+        inspEyebrow.textContent = `Item #${itemIdx + 1} da Entrada`;
+        if (epi) {
+          inspTitle.innerHTML = `<span class="name-with-badge"><span>${escapeHtml(
+            `${epi.nome}${epi.tamanho ? ` (${epi.tamanho})` : ''}`
+          )}</span>${renderMarcaInline(epi.marca)}</span>`;
+          if (epi.ca) {
+            inspCa.textContent = epi.ca;
+            inspCa.style.display = 'inline-flex';
+          } else {
+            inspCa.style.display = 'none';
+          }
+
+          const atual = Number(epi.quantidade_atual) || 0;
+          const totalEntradaEpi = getAddedQtyForEpi(epi.id);
+          const novoSaldo = Number((atual + totalEntradaEpi).toFixed(2));
+          const unit = epi.unidade || 'un';
+          inspSaldo.innerHTML = `
+            <span class="cell-secondary">Saldo: <strong class="mono">${escapeHtml(
+              formatNumber(atual)
+            )} ${escapeHtml(unit)}</strong></span>
+            <span class="entrada-saldo-card__delta mono">+${escapeHtml(
+              formatNumber(totalEntradaEpi)
+            )} → ${escapeHtml(formatNumber(novoSaldo))} ${escapeHtml(unit)}</span>
+          `;
+          inspSaldo.style.display = 'flex';
+
+          const chips = [
+            epi.codigo ? `Código: ${epi.codigo}` : null,
+            epi.codigo_barras ? `EAN: ${epi.codigo_barras}` : null,
+            epi.localizacao ? `Local: ${epi.localizacao}` : null,
+          ].filter(Boolean);
+          inspMeta.innerHTML = chips
+            .map((c) => `<span class="material-inspector__chip">${escapeHtml(c)}</span>`)
+            .join('');
+          inspMeta.style.display = chips.length > 0 ? 'flex' : 'none';
+
+          if (epi.foto_url) {
+            inspPhotoStage.innerHTML = `
+              <a href="${escapeHtml(epi.foto_url)}" target="_blank" rel="noopener" class="material-inspector__photo-link">
+                <img src="${escapeHtml(epi.foto_url)}" alt="Foto do EPI" class="material-inspector__photo-img" />
+              </a>
+            `;
+          } else {
+            inspPhotoStage.innerHTML = `
+              <div class="material-inspector__photo-empty">
+                <span class="material-inspector__photo-icon">${ICONS.camera}</span>
+                <strong>Sem foto no catálogo</strong>
+                <span>Você pode cadastrar uma foto fixa editando este EPI no Catálogo.</span>
+              </div>
+            `;
+          }
+        }
+      };
+
+      const renderItemsAndInspector = () => {
+        const total = itemsState.length;
+        countEl.textContent = total === 1 ? '1 EPI' : `${total} EPIs`;
+        const grandTotal = itemsState.reduce(
+          (acc, i) => acc + (Number(i.quantidade) || 0) * (Number(i.valor_unitario) || 0),
+          0
+        );
+        if (grandTotal > 0) {
+          totalPillEl.textContent = formatCurrency(grandTotal);
+          totalPillEl.hidden = false;
+        } else {
+          totalPillEl.hidden = true;
+        }
+
+        if (!submitBtn.dataset.submitting) {
+          submitLabelEl.textContent =
+            total === 0 ? 'Finalizar Entrada' : `Finalizar Entrada (${total})`;
+        }
+
+        if (total === 0) {
+          activeItemUid = null;
+          listEl.innerHTML = `
+            <div class="saida-clean-empty">
+              <p>Nenhum EPI adicionado ainda.</p>
+              <span>Digite o nome, CA, código interno ou código de barras acima e pressione <strong>Enter</strong>.</span>
+            </div>
+          `;
+          renderInspector();
+          return;
+        }
+
+        if (!itemsState.some((i) => i.uid === activeItemUid)) {
+          activeItemUid = itemsState[itemsState.length - 1].uid;
+        }
+
+        listEl.innerHTML = itemsState
+          .map((item, idx) => {
+            const epi = epiById.get(item.epi_id) || {};
+            const isActive = item.uid === activeItemUid;
+            const isEditingQty = item.uid === editingQtyUid;
+            const isEditingPrice = item.uid === editingPriceUid;
+            const unit = epi.unidade || 'un';
+            const subtotal = (Number(item.quantidade) || 0) * (Number(item.valor_unitario) || 0);
+            return `
+              <div
+                class="saida-clean-row ${isActive ? 'saida-clean-row--active' : ''}"
+                data-item-uid="${escapeHtml(item.uid)}"
+              >
+                <div class="saida-clean-row__name">
+                  <span class="saida-clean-row__num mono">${idx + 1}</span>
+                  <span class="cell-primary name-with-badge">
+                    <span>${escapeHtml(epi.nome || 'EPI removido')}${
+              epi.tamanho ? ` (${escapeHtml(epi.tamanho)})` : ''
+            }</span>
+                    ${renderMarcaInline(epi.marca)}
+                  </span>
+                </div>
+
+                <div class="saida-clean-row__right">
+                  ${
+                    isEditingQty
+                      ? `
+                    <input
+                      type="number"
+                      class="input mono saida-clean-row__qty-edit"
+                      data-qty-edit-uid="${escapeHtml(item.uid)}"
+                      step="any"
+                      min="0.01"
+                      value="${escapeHtml(String(item.quantidade))}"
+                      data-custom-enter="1"
+                    />
+                  `
+                      : `
+                    <button
+                      type="button"
+                      class="saida-clean-row__qty saida-clean-row__qty--in mono"
+                      data-start-qty-edit="${escapeHtml(item.uid)}"
+                      title="Clique para alterar a quantidade"
+                    >
+                      +${escapeHtml(formatNumber(item.quantidade))} ${escapeHtml(unit)}
+                    </button>
+                  `
+                  }
+                  ${
+                    isEditingPrice
+                      ? `
+                    <input
+                      type="number"
+                      class="input mono saida-clean-row__qty-edit"
+                      data-price-edit-uid="${escapeHtml(item.uid)}"
+                      step="0.01"
+                      min="0"
+                      value="${escapeHtml(
+                        Number(item.valor_unitario) > 0
+                          ? Number(item.valor_unitario).toFixed(2)
+                          : ''
+                      )}"
+                      placeholder="R$ 0,00"
+                      data-custom-enter="1"
+                    />
+                  `
+                      : `
+                    <button
+                      type="button"
+                      class="saida-clean-row__price mono"
+                      data-start-price-edit="${escapeHtml(item.uid)}"
+                      title="Clique para alterar o valor unitário"
+                    >
+                      ${
+                        Number(item.valor_unitario) > 0
+                          ? escapeHtml(formatCurrency(item.valor_unitario))
+                          : 'R$ —'
+                      }
+                    </button>
+                  `
+                  }
+                  ${
+                    subtotal > 0
+                      ? `<span class="saida-clean-row__subtotal mono hide-sm">${escapeHtml(
+                          formatCurrency(subtotal)
+                        )}</span>`
+                      : ''
+                  }
+                  <button
+                    type="button"
+                    class="icon-btn icon-btn--danger saida-clean-row__remove"
+                    data-remove-uid="${escapeHtml(item.uid)}"
+                    title="Remover EPI"
+                    aria-label="Remover EPI"
+                  >
+                    ${ICONS.close}
+                  </button>
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+
+        listEl.querySelectorAll('.saida-clean-row').forEach((row) => {
+          row.addEventListener('click', (e) => {
+            if (
+              e.target.closest('[data-remove-uid]') ||
+              e.target.closest('[data-qty-edit-uid]') ||
+              e.target.closest('[data-price-edit-uid]')
+            ) {
+              return;
+            }
+            activeItemUid = row.dataset.itemUid;
+            renderItemsAndInspector();
+          });
+        });
+
+        listEl.querySelectorAll('[data-start-qty-edit]').forEach((btn) => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const uid = btn.dataset.startQtyEdit;
+            activeItemUid = uid;
+            editingQtyUid = uid;
+            editingPriceUid = null;
+            renderItemsAndInspector();
+            const editInput = listEl.querySelector(`[data-qty-edit-uid="${uid}"]`);
+            if (editInput) {
+              editInput.focus();
+              editInput.select();
+            }
+          });
+        });
+
+        listEl.querySelectorAll('[data-qty-edit-uid]').forEach((input) => {
+          const commitInlineQty = () => {
+            const uid = input.dataset.qtyEditUid;
+            const item = itemsState.find((i) => i.uid === uid);
+            const nextVal = Number(input.value);
+            if (item && Number.isFinite(nextVal) && nextVal > 0) {
+              item.quantidade = Number(nextVal.toFixed(2));
+            }
+            editingQtyUid = null;
+            renderItemsAndInspector();
+          };
+          input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              commitInlineQty();
+              focusItemSearch(false);
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              editingQtyUid = null;
+              renderItemsAndInspector();
+              focusItemSearch(false);
+            }
+          });
+          input.addEventListener('blur', commitInlineQty);
+        });
+
+        listEl.querySelectorAll('[data-start-price-edit]').forEach((btn) => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const uid = btn.dataset.startPriceEdit;
+            activeItemUid = uid;
+            editingPriceUid = uid;
+            editingQtyUid = null;
+            renderItemsAndInspector();
+            const editInput = listEl.querySelector(`[data-price-edit-uid="${uid}"]`);
+            if (editInput) {
+              editInput.focus();
+              editInput.select();
+            }
+          });
+        });
+
+        listEl.querySelectorAll('[data-price-edit-uid]').forEach((input) => {
+          const commitInlinePrice = () => {
+            const uid = input.dataset.priceEditUid;
+            const item = itemsState.find((i) => i.uid === uid);
+            const nextVal = Number(input.value);
+            if (item && Number.isFinite(nextVal) && nextVal >= 0) {
+              item.valor_unitario = Number(nextVal.toFixed(2));
+            }
+            editingPriceUid = null;
+            renderItemsAndInspector();
+          };
+          input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              commitInlinePrice();
+              focusItemSearch(false);
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              editingPriceUid = null;
+              renderItemsAndInspector();
+              focusItemSearch(false);
+            }
+          });
+          input.addEventListener('blur', commitInlinePrice);
+        });
+
+        listEl.querySelectorAll('[data-remove-uid]').forEach((btn) => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const uid = btn.dataset.removeUid;
+            const idx = itemsState.findIndex((i) => i.uid === uid);
+            if (idx === -1) return;
+            itemsState.splice(idx, 1);
+            if (editingQtyUid === uid) editingQtyUid = null;
+            if (editingPriceUid === uid) editingPriceUid = null;
+            if (activeItemUid === uid) {
+              activeItemUid = itemsState[idx]
+                ? itemsState[idx].uid
+                : itemsState[idx - 1]
+                ? itemsState[idx - 1].uid
+                : null;
+            }
+            renderItemsAndInspector();
+          });
+        });
+
+        renderInspector();
+      };
+
+      // ---- FINALIZAR ENTRADA DE EPI ----
+
+      const handleSubmitEntradaEpi = async () => {
+        if (submitBtn.dataset.submitting) return;
+        feedback.className = 'form-feedback saida-pdv-feedback';
+        feedback.textContent = '';
+
+        if (selectedEpi && Number(qtyInput.value) > 0) {
+          const prevLen = itemsState.length;
+          commitCurrentItem();
+          if (itemsState.length === prevLen) return;
+        }
+
+        if (itemsState.length === 0) {
+          feedback.className = 'form-feedback form-feedback--error saida-pdv-feedback';
+          feedback.textContent = 'Adicione pelo menos um EPI antes de finalizar a entrada.';
+          focusItemSearch(false);
+          return;
+        }
+
+        const rawDate = dataInput ? dataInput.value : defaultDateInput;
+        const resolvedDataEntrada =
+          rawDate === defaultDateInput ? new Date().toISOString() : rawDate;
+
+        submitBtn.disabled = true;
+        submitBtn.dataset.submitting = '1';
+        submitLabelEl.textContent =
           selectedFiles.length > 0
-            ? `Enviando ${selectedFiles.length} ${
-                selectedFiles.length === 1 ? 'foto' : 'fotos'
-              }...`
+            ? `Enviando ${selectedFiles.length} ${selectedFiles.length === 1 ? 'foto' : 'fotos'}...`
             : 'Salvando...';
+
         try {
-          const epiId = itemSel.value;
           const fotosUrls =
             selectedFiles.length > 0
               ? await uploadMultiplasFotos(
-                  epiId,
+                  itemsState[0].epi_id,
                   selectedFiles.map((s) => s.file),
                   'epi-entrada'
                 )
               : [];
 
-          const rawDateVal = modal.querySelector('#epi-ent-data').value;
-          const resolvedDataEntrada =
-            rawDateVal === defaultDateInput ? new Date().toISOString() : rawDateVal;
+          submitLabelEl.textContent = 'Salvando...';
 
-          await registrarEntradaEpi({
-            epi_id: epiId,
-            quantidade: Number(qtyInput.value),
-            valor_unitario: Number(valorInput.value) || 0,
-            fornecedor: modal.querySelector('#epi-ent-forn').value,
-            observacao: modal.querySelector('#epi-ent-obs').value,
-            data_entrada: resolvedDataEntrada,
-            fotos_urls: fotosUrls,
-          });
-          selectedFiles.forEach((s) => URL.revokeObjectURL(s.previewUrl));
+          for (const item of itemsState) {
+            await registrarEntradaEpi({
+              epi_id: item.epi_id,
+              quantidade: item.quantidade,
+              valor_unitario: item.valor_unitario,
+              fornecedor: entradaFornecedor || null,
+              observacao: entradaObservacao || null,
+              data_entrada: resolvedDataEntrada,
+              fotos_urls: fotosUrls,
+            });
+          }
+
+          revokeAllFiles();
           closeModal();
-          showToast('Entrada de EPI registrada!', 'success');
+          showToast(
+            itemsState.length === 1
+              ? 'Entrada de EPI registrada e estoque atualizado!'
+              : `Entrada de ${itemsState.length} EPIs registrada e estoque atualizado!`,
+            'success'
+          );
           await ctx.onRefresh(true);
         } catch (err) {
-          fb.className = 'form-feedback form-feedback--error';
-          fb.textContent = err.message || 'Erro ao registrar entrada de EPI.';
-          btn.disabled = false;
-          btn.textContent = 'Confirmar Entrada';
+          feedback.className = 'form-feedback form-feedback--error saida-pdv-feedback';
+          feedback.textContent = err.message || 'Erro ao registrar entrada de EPI.';
+          submitBtn.disabled = false;
+          delete submitBtn.dataset.submitting;
+          renderItemsAndInspector();
         }
+      };
+
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        handleSubmitEntradaEpi();
       });
+
+      voltarBtn.addEventListener('click', () => {
+        revokeAllFiles();
+        closeModal();
+      });
+
+      // ---- ATALHOS DE TECLADO ----
+
+      const handleEntradaEpiKeydown = (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          setConfigMenuOpen(false);
+          if (!obsOverlay.hidden) closeObsOverlay(true, false);
+          if (!fornOverlay.hidden) closeFornOverlay(true, false);
+          focusItemSearch(true);
+          return;
+        }
+
+        if (e.ctrlKey || e.altKey || e.metaKey) return;
+
+        if (e.key === 'F5') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (fornOverlay.hidden) openFornOverlay();
+          else closeFornOverlay(true, true);
+          return;
+        }
+
+        if (e.key === 'F4') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (obsOverlay.hidden) openObsOverlay();
+          else closeObsOverlay(true, true);
+          return;
+        }
+
+        if (e.key === 'F2') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          setConfigMenuOpen(false);
+          if (!obsOverlay.hidden) closeObsOverlay(true, false);
+          if (!fornOverlay.hidden) closeFornOverlay(true, false);
+          handleSubmitEntradaEpi();
+          return;
+        }
+
+        if (e.key === 'Escape') {
+          if (!configMenu.hidden) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            setConfigMenuOpen(false);
+            return;
+          }
+          if (!fornOverlay.hidden) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            closeFornOverlay(true, true);
+            return;
+          }
+          if (!obsOverlay.hidden) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            closeObsOverlay(true, true);
+            return;
+          }
+          if (acOpen) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            closeAutocomplete();
+            return;
+          }
+        }
+      };
+
+      document.addEventListener('keydown', handleEntradaEpiKeydown, true);
+
+      renderTopNavState();
+      renderThumbs();
+      renderItemsAndInspector();
+
+      let initialFocusTimer = null;
+      if (preselectedEpiId && epiById.has(preselectedEpiId)) {
+        chooseEpiForQty(epiById.get(preselectedEpiId));
+      } else {
+        focusItemSearch(false);
+        initialFocusTimer = setTimeout(() => {
+          if (
+            document.body.contains(searchInput) &&
+            fornOverlay.hidden &&
+            obsOverlay.hidden &&
+            document.activeElement !== searchInput &&
+            !modal.contains(document.activeElement)
+          ) {
+            searchInput.focus();
+          }
+        }, 80);
+      }
+
+      return () => {
+        if (initialFocusTimer) clearTimeout(initialFocusTimer);
+        document.removeEventListener('keydown', handleEntradaEpiKeydown, true);
+        revokeAllFiles();
+      };
     },
   });
 }
@@ -2659,131 +3792,229 @@ function openSaidaEpiFormModal(
   }
 
   const epiById = new Map(availableEpis.map((e) => [e.id, e]));
+  const funcById = new Map(funcionarios.map((f) => [f.id, f]));
+  const kits = state.epiKits || [];
+  let itemSeq = 0;
+
   const origByEpi = new Map();
   if (isEdit) {
     (existingNota.itens || []).forEach((i) => {
-      origByEpi.set(i.epi_id, (origByEpi.get(i.epi_id) || 0) + Number(i.quantidade));
+      origByEpi.set(
+        i.epi_id,
+        Number(((origByEpi.get(i.epi_id) || 0) + Number(i.quantidade)).toFixed(2))
+      );
     });
   }
   const getMax = (epiId) => {
     const e = epiById.get(epiId);
-    return e ? Number((Number(e.quantidade_atual) + (origByEpi.get(epiId) || 0)).toFixed(2)) : 0;
+    return e
+      ? Number((Number(e.quantidade_atual) + (origByEpi.get(epiId) || 0)).toFixed(2))
+      : 0;
   };
 
-  const buildOptions = (selectedId = '') => `
-    <option value="">Selecione o EPI...</option>
-    ${availableEpis
-      .map(
-        (e) => `
-      <option value="${escapeHtml(e.id)}" ${selectedId === e.id ? 'selected' : ''}>
-        ${escapeHtml(e.nome)}${e.marca ? ` • ${escapeHtml(e.marca)}` : ''}${
-          e.tamanho ? ` (${escapeHtml(e.tamanho)})` : ''
-        } — Disp.: ${escapeHtml(
-          formatNumber(getMax(e.id))
-        )} ${escapeHtml(e.unidade || 'un')}
-      </option>
-    `
-      )
-      .join('')}
-  `;
-
-  const kits = state.epiKits || [];
   let chosenKitId = preselectedKit ? preselectedKit.id : null;
   let chosenKitNome = preselectedKit ? preselectedKit.nome : null;
   const initialDateValue = isEdit
     ? toLocalDateTimeInput(new Date(existingNota.data_saida))
     : toLocalDateTimeInput();
+  let selectedFuncionarioId = isEdit ? existingNota.funcionario_id || '' : '';
+  let notaObservacao = isEdit
+    ? existingNota.observacao || ''
+    : preselectedKit
+    ? `Entrega do ${preselectedKit.nome}`
+    : '';
+
+  const itemsState = [];
+  if (isEdit && Array.isArray(existingNota.itens)) {
+    existingNota.itens.forEach((item) => {
+      itemSeq += 1;
+      itemsState.push({
+        uid: String(itemSeq),
+        epi_id: item.epi_id,
+        quantidade: Number(item.quantidade) || 0,
+        observacao: item.observacao || '',
+        foto_url: item.foto_url || null,
+        pendingFile: null,
+        pendingPreviewUrl: null,
+        saveAsCatalogFoto: false,
+      });
+    });
+  } else if (preselectedKit && Array.isArray(preselectedKit.itens)) {
+    preselectedKit.itens.forEach((item) => {
+      itemSeq += 1;
+      itemsState.push({
+        uid: String(itemSeq),
+        epi_id: item.epi_id,
+        quantidade: Number(item.quantidade) || 1,
+        observacao: '',
+        foto_url: null,
+        pendingFile: null,
+        pendingPreviewUrl: null,
+        saveAsCatalogFoto: false,
+      });
+    });
+  }
+
+  let activeItemUid = itemsState.length > 0 ? itemsState[0].uid : null;
+  let editingQtyUid = null;
 
   openModal({
-    title: isEdit
-      ? `Editar ${formatEpiNotaNumero(existingNota.numero)}`
-      : preselectedKit
-      ? `Saída de EPI — ${preselectedKit.nome}`
-      : 'Registrar Saída de EPI',
-    subtitle: 'Adicione os EPIs à esquerda e confira ou anexe foto e observações de cada item à direita.',
+    title: isEdit ? `Saída ${formatEpiNotaNumero(existingNota.numero)}` : 'Saída de EPI',
+    subtitle: '',
     size: 'full',
     bodyHtml: `
-      <form id="epi-saida-form" class="nota-split-form">
-        <div class="nota-split-layout">
-          <div class="nota-split__left">
-            <div class="form-row">
-              <div class="field">
-                <label for="es-func" class="field__label">Colaborador *</label>
-                <select id="es-func" class="input" required>
-                  <option value="">Selecione quem recebeu...</option>
-                  ${funcionarios
-                    .map(
-                      (f) => `
-                    <option value="${escapeHtml(f.id)}" ${
-                        isEdit && existingNota.funcionario_id === f.id ? 'selected' : ''
-                      }>
-                      ${escapeHtml(f.nome)}${f.cargo ? ` (${escapeHtml(f.cargo)})` : ''}
-                    </option>
-                  `
-                    )
-                    .join('')}
-                </select>
-              </div>
-              <div class="field">
-                <label for="es-data" class="field__label">Data / Hora</label>
-                <input type="datetime-local" id="es-data" class="input" value="${escapeHtml(
-                  initialDateValue
-                )}" required />
-              </div>
+      <form id="epi-saida-form" class="saida-pdv-form" data-custom-enter-zone="1" novalidate>
+        <!-- TOP NAV FIXA -->
+        <nav class="saida-topnav" aria-label="Ações da Saída de EPI">
+          <div class="saida-topnav__left">
+            <button type="button" class="saida-topnav__btn" id="es-nav-voltar" title="Voltar (Esc)">
+              <span class="btn__icon">${ICONS.arrowLeft}</span>
+              <span>Voltar</span>
+            </button>
+
+            <button type="button" class="saida-topnav__btn" id="es-nav-obs" title="Observação da nota (F4)">
+              <span class="btn__icon">${ICONS.note}</span>
+              <span>Observação</span>
+              <span class="saida-topnav__dot" id="es-obs-dot" hidden></span>
+              <kbd class="kbd-hint hide-sm">F4</kbd>
+            </button>
+
+            <div class="saida-topnav__colab-group">
+              <button type="button" class="saida-topnav__btn" id="es-nav-colab" title="Selecionar Colaborador Responsável (F5)">
+                <span class="btn__icon">${ICONS.user}</span>
+                <span>Colaborador</span>
+                <kbd class="kbd-hint hide-sm">F5</kbd>
+              </button>
+              <div class="saida-topnav__colab-name" id="es-selected-colab" aria-live="polite"></div>
             </div>
 
             ${
               !isEdit && kits.length > 0
                 ? `
-              <div class="field">
-                <label for="es-kit-load" class="field__label">Carregar Kit pré-pronto (opcional)</label>
-                <select id="es-kit-load" class="input">
-                  <option value="">Selecionar manualmente...</option>
-                  ${kits
-                    .map(
-                      (k) => `
-                    <option value="${escapeHtml(k.id)}" ${
-                        preselectedKit && preselectedKit.id === k.id ? 'selected' : ''
-                      }>${escapeHtml(k.nome)} (${(k.itens || []).length} EPIs)</option>
-                  `
-                    )
-                    .join('')}
-                </select>
+              <div class="saida-topnav__colab-group">
+                <button type="button" class="saida-topnav__btn" id="es-nav-kit" title="Carregar Kit de EPI (F6)">
+                  <span class="btn__icon">${ICONS.kit}</span>
+                  <span>Kit</span>
+                  <kbd class="kbd-hint hide-sm">F6</kbd>
+                </button>
+                <div class="saida-topnav__colab-name" id="es-selected-kit"></div>
               </div>
             `
                 : ''
             }
-
-            <div class="saida-items">
-              <div class="saida-items__head">
-                <span class="field__label">EPIs da Saída *</span>
-                <span class="saida-items__count" id="es-count">1 EPI</span>
-              </div>
-              <div class="saida-items__list" id="es-list"></div>
-              <button type="button" class="btn btn--secondary btn--add-item" id="es-add-item">
-                <span class="btn__icon">${ICONS.plus}</span>
-                <span>Adicionar outro EPI</span>
-              </button>
-            </div>
-
-            <div class="field">
-              <label for="es-obs" class="field__label">Motivo / Observação Geral da Nota</label>
-              <textarea id="es-obs" class="input textarea" rows="2" placeholder="Ex: Admissão, substituição por desgaste...">${escapeHtml(
-                isEdit
-                  ? existingNota.observacao || ''
-                  : preselectedKit
-                  ? `Entrega do ${preselectedKit.nome}`
-                  : ''
-              )}</textarea>
-            </div>
           </div>
 
-          <aside class="nota-split__right" aria-label="Foto e observações do EPI selecionado">
+          <div class="saida-topnav__right">
+            <div class="saida-config-anchor">
+              <button
+                type="button"
+                class="icon-btn saida-topnav__more"
+                id="es-nav-config"
+                aria-label="Configurações da saída de EPI"
+                aria-haspopup="true"
+                aria-expanded="false"
+                title="Configurações"
+              >
+                ${ICONS.moreVertical}
+              </button>
+
+              <div class="saida-config-menu" id="es-config-menu" hidden>
+                <div class="saida-config-menu__section">
+                  <label for="es-data" class="field__label">Data / Hora da Saída</label>
+                  <input
+                    type="datetime-local"
+                    id="es-data"
+                    class="input"
+                    value="${escapeHtml(initialDateValue)}"
+                  />
+                </div>
+                <div class="saida-config-menu__divider"></div>
+                <div class="saida-config-menu__section">
+                  <span class="field__label">Atalhos rápidos</span>
+                  <ul class="saida-shortcuts-list">
+                    <li><span>Focar busca de EPI</span><kbd class="kbd-hint">Ctrl+Enter</kbd></li>
+                    <li><span>Selecionar / Adicionar</span><kbd class="kbd-hint">Enter</kbd></li>
+                    <li><span>Observação</span><kbd class="kbd-hint">F4</kbd></li>
+                    <li><span>Colaborador</span><kbd class="kbd-hint">F5</kbd></li>
+                    ${
+                      !isEdit && kits.length > 0
+                        ? '<li><span>Carregar Kit</span><kbd class="kbd-hint">F6</kbd></li>'
+                        : ''
+                    }
+                    <li><span>Finalizar nota</span><kbd class="kbd-hint">F2</kbd></li>
+                  </ul>
+                </div>
+                <div class="saida-config-menu__divider"></div>
+                <button type="button" class="saida-config-menu__action saida-config-menu__action--danger" id="es-config-clear">
+                  <span class="btn__icon">${ICONS.trash}</span>
+                  <span>Limpar EPIs da nota</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </nav>
+
+        <!-- BOX FIXA: ADICIONAR EPI -->
+        <div class="saida-addbar">
+          <div class="saida-addbar__row">
+            <div class="saida-addbar__search-wrap">
+              <span class="search-box__icon">${ICONS.search}</span>
+              <input
+                type="text"
+                id="es-item-search"
+                class="input input--search saida-addbar__search-input"
+                placeholder="Adicionar EPI (código interno, CA, código de barras ou nome)..."
+                autocomplete="off"
+                spellcheck="false"
+                data-custom-enter="1"
+              />
+              <kbd class="kbd-hint saida-addbar__kbd hide-sm">Ctrl+Enter</kbd>
+              <div class="saida-ac-dropdown" id="es-ac-dropdown" role="listbox" hidden></div>
+            </div>
+
+            <div class="saida-addbar__qty-wrap">
+              <input
+                type="number"
+                id="es-item-qty"
+                class="input mono saida-addbar__qty-input"
+                step="any"
+                min="0.01"
+                placeholder="Qtd."
+                aria-label="Quantidade do EPI"
+                data-custom-enter="1"
+              />
+              <span class="saida-addbar__unit mono" id="es-item-unit">un</span>
+            </div>
+
+            <button
+              type="button"
+              class="btn btn--primary saida-addbar__confirm"
+              id="es-item-confirm"
+              title="Adicionar EPI à nota (Enter)"
+            >
+              <span class="btn__icon">${ICONS.plus}</span>
+              <span class="hide-sm">Adicionar</span>
+            </button>
+          </div>
+          <div class="saida-addbar__status" id="es-addbar-hint" aria-live="polite"></div>
+        </div>
+
+        <!-- ÁREA PRINCIPAL: LISTA DE EPIS (ESQUERDA) + FOTO/OBS (DIREITA) -->
+        <div class="saida-workspace">
+          <div class="saida-items-pane">
+            <div class="saida-items-pane__head">
+              <span class="field__label">EPIs da Saída</span>
+              <span class="saida-items__count" id="es-count">0 EPIs</span>
+            </div>
+            <div class="saida-clean-list" id="es-list"></div>
+          </div>
+
+          <aside class="nota-split__right saida-inspector-pane" aria-label="Foto e observações do EPI selecionado">
             <div class="material-inspector" id="es-inspector">
               <div class="material-inspector__head">
                 <div>
-                  <span class="material-inspector__eyebrow" id="es-insp-eyebrow">Item #1 selecionado</span>
-                  <h3 class="material-inspector__title" id="es-insp-title">Selecione um EPI</h3>
+                  <span class="material-inspector__eyebrow" id="es-insp-eyebrow">Nenhum EPI selecionado</span>
+                  <h3 class="material-inspector__title" id="es-insp-title">Adicione um EPI acima</h3>
                 </div>
                 <span class="tag" id="es-insp-ca" style="display: none;"></span>
               </div>
@@ -2797,7 +4028,7 @@ function openSaidaEpiFormModal(
                 </div>
                 <div class="material-inspector__photo-stage" id="es-insp-photo-stage"></div>
                 <div class="material-inspector__photo-actions">
-                  <label class="btn btn--secondary btn--sm">
+                  <label class="btn btn--secondary btn--sm" id="es-insp-photo-upload-label">
                     <span class="btn__icon">${ICONS.camera}</span>
                     <span id="es-insp-photo-btn-text">Adicionar Foto</span>
                     <input type="file" id="es-insp-photo-input" accept="image/*" hidden />
@@ -2820,41 +4051,172 @@ function openSaidaEpiFormModal(
                   id="es-insp-item-obs"
                   class="input textarea material-inspector__textarea"
                   rows="4"
-                  placeholder="Ex: Numeração entregue, estado de conservação, validade do CA, substituição..."
+                  placeholder="Ex: Numeração entregue, estado de conservação, validade do CA..."
+                  disabled
                 ></textarea>
               </div>
             </div>
           </aside>
         </div>
 
-        <div id="es-fb" class="form-feedback"></div>
-        <div class="modal__footer nota-split__footer">
-          <button type="button" class="btn btn--secondary" id="es-cancel">Cancelar</button>
-          <button type="submit" class="btn btn--primary" id="es-submit">${
-            isEdit ? 'Salvar Alterações' : 'Confirmar Saída de EPI'
-          }</button>
+        <div id="es-fb" class="form-feedback saida-pdv-feedback"></div>
+
+        <!-- RODAPÉ FIXO -->
+        <div class="modal__footer saida-pdv-footer">
+          <div class="saida-pdv-footer__hints hide-sm">
+            <span><kbd class="kbd-hint">Ctrl+Enter</kbd> Buscar EPI</span>
+            <span><kbd class="kbd-hint">F4</kbd> Observação</span>
+            <span><kbd class="kbd-hint">F5</kbd> Colaborador</span>
+            <span><kbd class="kbd-hint">F2</kbd> Finalizar</span>
+          </div>
+          <button type="submit" class="btn btn--primary" id="es-submit">
+            <span id="es-submit-label">${isEdit ? 'Salvar Alterações' : 'Finalizar Saída'}</span>
+            <kbd class="kbd-hint hide-sm">F2</kbd>
+          </button>
         </div>
+
+        <!-- SUB-OVERLAY: PESQUISA DE COLABORADOR (F5) -->
+        <div class="saida-suboverlay" id="es-colab-overlay" hidden>
+          <div class="saida-suboverlay__card" role="dialog" aria-modal="true" aria-label="Selecionar Colaborador">
+            <div class="saida-suboverlay__head">
+              <div>
+                <h3 class="saida-suboverlay__title">Selecionar Colaborador</h3>
+                <p class="saida-suboverlay__sub">Digite para filtrar por nome, cargo, matrícula ou setor</p>
+              </div>
+              <button type="button" class="icon-btn" id="es-colab-close" aria-label="Fechar busca de colaborador">
+                ${ICONS.close}
+              </button>
+            </div>
+            <div class="saida-suboverlay__search">
+              <div class="search-box" style="max-width: none;">
+                <span class="search-box__icon">${ICONS.search}</span>
+                <input
+                  type="text"
+                  id="es-colab-search"
+                  class="input input--search"
+                  placeholder="Buscar colaborador..."
+                  autocomplete="off"
+                  data-custom-enter="1"
+                />
+              </div>
+            </div>
+            <div class="saida-colab-list" id="es-colab-list" role="listbox"></div>
+          </div>
+        </div>
+
+        <!-- SUB-OVERLAY: OBSERVAÇÃO DA NOTA (F4) -->
+        <div class="saida-suboverlay saida-suboverlay--center" id="es-obs-overlay" hidden>
+          <div class="saida-suboverlay__card saida-suboverlay__card--sm" role="dialog" aria-modal="true" aria-label="Observação da Saída de EPI">
+            <div class="saida-suboverlay__head">
+              <div>
+                <h3 class="saida-suboverlay__title">Observação da Saída</h3>
+                <p class="saida-suboverlay__sub">Admissão, substituição por desgaste ou motivo</p>
+              </div>
+              <button type="button" class="icon-btn" id="es-obs-close" aria-label="Fechar observação">
+                ${ICONS.close}
+              </button>
+            </div>
+            <div class="saida-suboverlay__body">
+              <textarea
+                id="es-obs-input"
+                class="input textarea"
+                rows="4"
+                placeholder="Ex: Admissão, substituição por desgaste..."
+                data-custom-enter="1"
+              >${escapeHtml(notaObservacao)}</textarea>
+            </div>
+            <div class="saida-suboverlay__foot">
+              <button type="button" class="btn btn--ghost btn--sm" id="es-obs-clear">Limpar</button>
+              <button type="button" class="btn btn--primary btn--sm" id="es-obs-save">Concluir</button>
+            </div>
+          </div>
+        </div>
+
+        ${
+          !isEdit && kits.length > 0
+            ? `
+          <!-- SUB-OVERLAY: CARREGAR KIT DE EPI (F6) -->
+          <div class="saida-suboverlay" id="es-kit-overlay" hidden>
+            <div class="saida-suboverlay__card saida-suboverlay__card--sm" role="dialog" aria-modal="true" aria-label="Selecionar Kit de EPI">
+              <div class="saida-suboverlay__head">
+                <div>
+                  <h3 class="saida-suboverlay__title">Carregar Kit de EPI</h3>
+                  <p class="saida-suboverlay__sub">Escolha um modelo pronto para preencher os EPIs automaticamente</p>
+                </div>
+                <button type="button" class="icon-btn" id="es-kit-close" aria-label="Fechar kits">
+                  ${ICONS.close}
+                </button>
+              </div>
+              <div class="saida-colab-list" id="es-kit-list" role="listbox">
+                ${kits
+                  .map(
+                    (k) => `
+                  <button type="button" class="saida-colab-option" data-pick-kit="${escapeHtml(
+                    k.id
+                  )}" role="option">
+                    <div class="saida-colab-option__main">
+                      <span class="cell-primary">${escapeHtml(k.nome)}</span>
+                      ${
+                        k.descricao
+                          ? `<span class="cell-secondary">${escapeHtml(k.descricao)}</span>`
+                          : ''
+                      }
+                    </div>
+                    <span class="nota-count-pill mono">${(k.itens || []).length} EPIs</span>
+                  </button>
+                `
+                  )
+                  .join('')}
+              </div>
+            </div>
+          </div>
+        `
+            : ''
+        }
       </form>
     `,
     onMount(modal) {
-      let rowSeq = 0;
-      const rowMeta = new Map();
-      let activeRowId = null;
+      modal.dataset.f2Submit = '1';
+      modal.classList.add('modal--saida-pdv');
 
-      const revokeAllPreviews = () => {
-        rowMeta.forEach((meta) => {
-          if (meta.pendingPreviewUrl) URL.revokeObjectURL(meta.pendingPreviewUrl);
-        });
-      };
+      const form = modal.querySelector('#epi-saida-form');
+      const voltarBtn = modal.querySelector('#es-nav-voltar');
+      const obsNavBtn = modal.querySelector('#es-nav-obs');
+      const obsDotEl = modal.querySelector('#es-obs-dot');
+      const colabNavBtn = modal.querySelector('#es-nav-colab');
+      const selectedColabEl = modal.querySelector('#es-selected-colab');
+      const kitNavBtn = modal.querySelector('#es-nav-kit');
+      const selectedKitEl = modal.querySelector('#es-selected-kit');
+      const kitOverlay = modal.querySelector('#es-kit-overlay');
+      const kitCloseBtn = modal.querySelector('#es-kit-close');
+      const configNavBtn = modal.querySelector('#es-nav-config');
+      const configMenu = modal.querySelector('#es-config-menu');
+      const configClearBtn = modal.querySelector('#es-config-clear');
+      const dataInput = modal.querySelector('#es-data');
 
-      modal.querySelector('#es-cancel').addEventListener('click', () => {
-        revokeAllPreviews();
-        closeModal();
-      });
+      const searchInput = modal.querySelector('#es-item-search');
+      const acDropdown = modal.querySelector('#es-ac-dropdown');
+      const qtyInput = modal.querySelector('#es-item-qty');
+      const unitLabelEl = modal.querySelector('#es-item-unit');
+      const confirmItemBtn = modal.querySelector('#es-item-confirm');
+      const addbarHintEl = modal.querySelector('#es-addbar-hint');
 
       const listEl = modal.querySelector('#es-list');
       const countEl = modal.querySelector('#es-count');
       const submitBtn = modal.querySelector('#es-submit');
+      const submitLabelEl = modal.querySelector('#es-submit-label');
+      const feedback = modal.querySelector('#es-fb');
+
+      const colabOverlay = modal.querySelector('#es-colab-overlay');
+      const colabCloseBtn = modal.querySelector('#es-colab-close');
+      const colabSearchInput = modal.querySelector('#es-colab-search');
+      const colabListEl = modal.querySelector('#es-colab-list');
+
+      const obsOverlay = modal.querySelector('#es-obs-overlay');
+      const obsCloseBtn = modal.querySelector('#es-obs-close');
+      const obsInput = modal.querySelector('#es-obs-input');
+      const obsClearBtn = modal.querySelector('#es-obs-clear');
+      const obsSaveBtn = modal.querySelector('#es-obs-save');
 
       const inspEyebrow = modal.querySelector('#es-insp-eyebrow');
       const inspTitle = modal.querySelector('#es-insp-title');
@@ -2863,6 +4225,7 @@ function openSaidaEpiFormModal(
       const inspPhotoStage = modal.querySelector('#es-insp-photo-stage');
       const inspPhotoSource = modal.querySelector('#es-insp-photo-source');
       const inspPhotoInput = modal.querySelector('#es-insp-photo-input');
+      const inspPhotoUploadLabel = modal.querySelector('#es-insp-photo-upload-label');
       const inspPhotoBtnText = modal.querySelector('#es-insp-photo-btn-text');
       const inspPhotoRemove = modal.querySelector('#es-insp-photo-remove');
       const inspCatalogWrap = modal.querySelector('#es-insp-catalog-wrap');
@@ -2870,36 +4233,585 @@ function openSaidaEpiFormModal(
       const inspCatalogObs = modal.querySelector('#es-insp-catalog-obs');
       const inspItemObs = modal.querySelector('#es-insp-item-obs');
 
-      const getActiveRowEl = () =>
-        activeRowId
-          ? listEl.querySelector(`.saida-item-row[data-row-id="${activeRowId}"]`)
-          : null;
+      let selectedEpi = null;
+      let acResults = [];
+      let acActiveIdx = 0;
+      let acOpen = false;
 
-      const renderInspector = () => {
-        const rows = Array.from(listEl.querySelectorAll('.saida-item-row'));
-        if (rows.length === 0) return;
+      let colabResults = [...funcionarios];
+      let colabActiveIdx = 0;
 
-        let activeRow = getActiveRowEl();
-        if (!activeRow) {
-          activeRow = rows[0];
-          activeRowId = activeRow.dataset.rowId;
+      const revokeAllPreviews = () => {
+        itemsState.forEach((item) => {
+          if (item.pendingPreviewUrl) URL.revokeObjectURL(item.pendingPreviewUrl);
+        });
+      };
+
+      const focusItemSearch = (selectAll = true) => {
+        requestAnimationFrame(() => {
+          searchInput.focus();
+          if (selectAll && typeof searchInput.select === 'function') {
+            searchInput.select();
+          }
+        });
+      };
+
+      const getRequestedQtyForEpi = (epiId, excludeUid = null) =>
+        itemsState.reduce((acc, item) => {
+          if (item.epi_id === epiId && item.uid !== excludeUid) {
+            return Number((acc + (Number(item.quantidade) || 0)).toFixed(2));
+          }
+          return acc;
+        }, 0);
+
+      const getRemainingAvailableForEpi = (epiId, excludeUid = null) => {
+        const maxAvail = getMax(epiId);
+        const used = getRequestedQtyForEpi(epiId, excludeUid);
+        return Number(Math.max(0, maxAvail - used).toFixed(2));
+      };
+
+      const setAddbarHint = (text = '', isError = false) => {
+        addbarHintEl.textContent = text;
+        addbarHintEl.className = isError
+          ? 'saida-addbar__status saida-addbar__status--error'
+          : 'saida-addbar__status';
+      };
+
+      // ---- TOP NAV STATE ----
+
+      const renderTopNavState = () => {
+        const hasObs = Boolean(notaObservacao && notaObservacao.trim());
+        obsDotEl.hidden = !hasObs;
+        obsNavBtn.classList.toggle('saida-topnav__btn--filled', hasObs);
+
+        const func = selectedFuncionarioId ? funcById.get(selectedFuncionarioId) : null;
+        if (func) {
+          colabNavBtn.classList.add('saida-topnav__btn--filled');
+          selectedColabEl.innerHTML = `
+            <span class="saida-colab-chip">
+              <span class="saida-colab-chip__name">${escapeHtml(func.nome)}</span>
+              ${func.cargo ? `<span class="cargo-inline">${escapeHtml(func.cargo)}</span>` : ''}
+            </span>
+          `;
+        } else {
+          colabNavBtn.classList.remove('saida-topnav__btn--filled');
+          selectedColabEl.innerHTML = '';
         }
-        rows.forEach((r) =>
-          r.classList.toggle('saida-item-row--active', r.dataset.rowId === activeRowId)
+
+        if (kitNavBtn && selectedKitEl) {
+          kitNavBtn.classList.toggle('saida-topnav__btn--filled', Boolean(chosenKitNome));
+          selectedKitEl.innerHTML = chosenKitNome
+            ? `<span class="tag">${escapeHtml(chosenKitNome)}</span>`
+            : '';
+        }
+      };
+
+      // ---- CONFIG MENU ----
+
+      const setConfigMenuOpen = (open) => {
+        configMenu.hidden = !open;
+        configNavBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        configNavBtn.classList.toggle('saida-topnav__more--open', open);
+      };
+
+      configNavBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setConfigMenuOpen(configMenu.hidden);
+      });
+      modal.addEventListener('click', (e) => {
+        if (!configMenu.hidden && !e.target.closest('.saida-config-anchor')) {
+          setConfigMenuOpen(false);
+        }
+      });
+      configClearBtn.addEventListener('click', () => {
+        setConfigMenuOpen(false);
+        revokeAllPreviews();
+        itemsState.length = 0;
+        chosenKitId = null;
+        chosenKitNome = null;
+        activeItemUid = null;
+        editingQtyUid = null;
+        renderTopNavState();
+        renderItemsAndInspector();
+        focusItemSearch(false);
+      });
+
+      // ---- KIT OVERLAY (F6) ----
+
+      const closeKitOverlay = (returnFocus = false) => {
+        if (kitOverlay) kitOverlay.hidden = true;
+        if (returnFocus) focusItemSearch(false);
+      };
+
+      const openKitOverlay = () => {
+        if (!kitOverlay) return;
+        setConfigMenuOpen(false);
+        if (!obsOverlay.hidden) closeObsOverlay(true, false);
+        if (!colabOverlay.hidden) closeColabOverlay(false);
+        kitOverlay.hidden = false;
+      };
+
+      if (kitNavBtn && kitOverlay) {
+        kitNavBtn.addEventListener('click', () => openKitOverlay());
+        if (kitCloseBtn) kitCloseBtn.addEventListener('click', () => closeKitOverlay(true));
+        kitOverlay.addEventListener('click', (e) => {
+          if (e.target === kitOverlay) closeKitOverlay(true);
+        });
+        kitOverlay.querySelectorAll('[data-pick-kit]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const kit = kits.find((k) => k.id === btn.dataset.pickKit);
+            if (!kit) return;
+            chosenKitId = kit.id;
+            chosenKitNome = kit.nome;
+            if (!notaObservacao) notaObservacao = `Entrega do ${kit.nome}`;
+            revokeAllPreviews();
+            itemsState.length = 0;
+            (kit.itens || []).forEach((item) => {
+              if (!epiById.has(item.epi_id)) {
+                const fullEpi = (state.epis || []).find((e) => e.id === item.epi_id);
+                if (fullEpi) epiById.set(fullEpi.id, fullEpi);
+              }
+              itemSeq += 1;
+              itemsState.push({
+                uid: String(itemSeq),
+                epi_id: item.epi_id,
+                quantidade: Number(item.quantidade) || 1,
+                observacao: '',
+                foto_url: null,
+                pendingFile: null,
+                pendingPreviewUrl: null,
+                saveAsCatalogFoto: false,
+              });
+            });
+            activeItemUid = itemsState.length > 0 ? itemsState[0].uid : null;
+            renderTopNavState();
+            renderItemsAndInspector();
+            closeKitOverlay(true);
+          });
+        });
+      }
+
+      // ---- COLABORADOR PICKER (F5) ----
+
+      const renderColabList = () => {
+        const normQ = normalizeSearchText(colabSearchInput.value);
+        colabResults = funcionarios.filter((f) => {
+          if (!normQ) return true;
+          const haystack = normalizeSearchText(
+            `${f.nome || ''} ${f.cargo || ''} ${f.matricula || ''} ${f.setor || ''}`
+          );
+          return haystack.includes(normQ);
+        });
+
+        if (colabActiveIdx >= colabResults.length) colabActiveIdx = 0;
+        if (colabActiveIdx < 0) colabActiveIdx = 0;
+
+        if (colabResults.length === 0) {
+          colabListEl.innerHTML = `<div class="saida-colab-empty">Nenhum colaborador encontrado para "${escapeHtml(
+            colabSearchInput.value
+          )}".</div>`;
+          return;
+        }
+
+        colabListEl.innerHTML = colabResults
+          .map((f, idx) => {
+            const isSelected = f.id === selectedFuncionarioId;
+            const isActive = idx === colabActiveIdx;
+            const meta = [f.matricula, f.setor].filter(Boolean).join(' • ');
+            return `
+              <button
+                type="button"
+                role="option"
+                class="saida-colab-option ${isActive ? 'saida-colab-option--active' : ''} ${
+              isSelected ? 'saida-colab-option--selected' : ''
+            }"
+                data-colab-idx="${idx}"
+                aria-selected="${isSelected ? 'true' : 'false'}"
+              >
+                <div class="saida-colab-option__main">
+                  <span class="cell-primary">${escapeHtml(f.nome)}${
+              !f.ativo ? ' [Inativo]' : ''
+            }</span>
+                  ${f.cargo ? `<span class="cargo-inline">${escapeHtml(f.cargo)}</span>` : ''}
+                </div>
+                <div class="saida-colab-option__right">
+                  ${meta ? `<span class="cell-secondary mono">${escapeHtml(meta)}</span>` : ''}
+                  ${
+                    isSelected
+                      ? '<span class="status-pill status-pill--ok">Selecionado</span>'
+                      : ''
+                  }
+                </div>
+              </button>
+            `;
+          })
+          .join('');
+
+        colabListEl.querySelectorAll('[data-colab-idx]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const chosen = colabResults[Number(btn.dataset.colabIdx)];
+            if (chosen) selectColaborador(chosen.id);
+          });
+        });
+
+        const activeOpt = colabListEl.querySelector('.saida-colab-option--active');
+        if (activeOpt && typeof activeOpt.scrollIntoView === 'function') {
+          activeOpt.scrollIntoView({ block: 'nearest' });
+        }
+      };
+
+      const selectColaborador = (funcId) => {
+        selectedFuncionarioId = funcId;
+        renderTopNavState();
+        closeColabOverlay();
+        feedback.className = 'form-feedback saida-pdv-feedback';
+        feedback.textContent = '';
+        focusItemSearch(false);
+      };
+
+      const openColabOverlay = () => {
+        setConfigMenuOpen(false);
+        if (!obsOverlay.hidden) closeObsOverlay(true, false);
+        if (kitOverlay && !kitOverlay.hidden) closeKitOverlay(false);
+        colabOverlay.hidden = false;
+        colabSearchInput.value = '';
+        const preIdx = funcionarios.findIndex((f) => f.id === selectedFuncionarioId);
+        colabActiveIdx = preIdx >= 0 ? preIdx : 0;
+        renderColabList();
+        requestAnimationFrame(() => colabSearchInput.focus());
+      };
+
+      const closeColabOverlay = (returnFocus = false) => {
+        colabOverlay.hidden = true;
+        if (returnFocus) focusItemSearch(false);
+      };
+
+      colabNavBtn.addEventListener('click', () => openColabOverlay());
+      colabCloseBtn.addEventListener('click', () => closeColabOverlay(true));
+      colabOverlay.addEventListener('click', (e) => {
+        if (e.target === colabOverlay) closeColabOverlay(true);
+      });
+      colabSearchInput.addEventListener('input', () => {
+        colabActiveIdx = 0;
+        renderColabList();
+      });
+      colabSearchInput.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          if (colabResults.length > 0) {
+            colabActiveIdx = (colabActiveIdx + 1) % colabResults.length;
+            renderColabList();
+          }
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (colabResults.length > 0) {
+            colabActiveIdx = (colabActiveIdx - 1 + colabResults.length) % colabResults.length;
+            renderColabList();
+          }
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          const chosen = colabResults[colabActiveIdx] || colabResults[0];
+          if (chosen) selectColaborador(chosen.id);
+        }
+      });
+
+      // ---- OBSERVAÇÃO OVERLAY (F4) ----
+
+      const openObsOverlay = () => {
+        setConfigMenuOpen(false);
+        if (!colabOverlay.hidden) closeColabOverlay(false);
+        if (kitOverlay && !kitOverlay.hidden) closeKitOverlay(false);
+        obsInput.value = notaObservacao;
+        obsOverlay.hidden = false;
+        requestAnimationFrame(() => {
+          obsInput.focus();
+          obsInput.setSelectionRange(obsInput.value.length, obsInput.value.length);
+        });
+      };
+
+      const closeObsOverlay = (save = true, returnFocus = true) => {
+        if (save) {
+          notaObservacao = obsInput.value.trim();
+          renderTopNavState();
+        }
+        obsOverlay.hidden = true;
+        if (returnFocus) focusItemSearch(false);
+      };
+
+      obsNavBtn.addEventListener('click', () => openObsOverlay());
+      obsCloseBtn.addEventListener('click', () => closeObsOverlay(true, true));
+      obsSaveBtn.addEventListener('click', () => closeObsOverlay(true, true));
+      obsClearBtn.addEventListener('click', () => {
+        obsInput.value = '';
+        notaObservacao = '';
+        renderTopNavState();
+        obsInput.focus();
+      });
+      obsOverlay.addEventListener('click', (e) => {
+        if (e.target === obsOverlay) closeObsOverlay(true, true);
+      });
+
+      // ---- AUTOCOMPLETE EPIS ----
+
+      const closeAutocomplete = () => {
+        acOpen = false;
+        acDropdown.hidden = true;
+      };
+
+      const renderAutocomplete = () => {
+        const raw = searchInput.value;
+        acResults = filterEpisList(availableEpis, raw);
+        if (acActiveIdx >= acResults.length) acActiveIdx = 0;
+        if (acActiveIdx < 0) acActiveIdx = 0;
+
+        if (acResults.length === 0) {
+          acDropdown.innerHTML = `<div class="saida-ac-empty">Nenhum EPI encontrado para "${escapeHtml(
+            raw
+          )}".</div>`;
+          acDropdown.hidden = false;
+          acOpen = true;
+          return;
+        }
+
+        acDropdown.innerHTML = acResults
+          .map((e, idx) => {
+            const rem = getRemainingAvailableForEpi(e.id);
+            const codes = [
+              e.ca ? e.ca : null,
+              e.codigo ? `Cód: ${e.codigo}` : null,
+              e.codigo_barras ? `EAN: ${e.codigo_barras}` : null,
+            ]
+              .filter(Boolean)
+              .join(' • ');
+            return `
+              <button
+                type="button"
+                role="option"
+                class="saida-ac-option ${idx === acActiveIdx ? 'saida-ac-option--active' : ''}"
+                data-ac-idx="${idx}"
+              >
+                <div class="saida-ac-option__main">
+                  <span class="cell-primary name-with-badge">
+                    <span>${escapeHtml(e.nome)}${
+              e.tamanho ? ` (${escapeHtml(e.tamanho)})` : ''
+            }</span>
+                    ${renderMarcaInline(e.marca)}
+                  </span>
+                  ${
+                    codes
+                      ? `<span class="cell-secondary mono saida-ac-option__codes">${escapeHtml(
+                          codes
+                        )}</span>`
+                      : ''
+                  }
+                </div>
+                <span class="mono saida-ac-option__stock ${rem <= 0 ? 'text-danger' : ''}">
+                  Disp.: ${escapeHtml(formatNumber(rem))} ${escapeHtml(e.unidade || 'un')}
+                </span>
+              </button>
+            `;
+          })
+          .join('');
+
+        acDropdown.hidden = false;
+        acOpen = true;
+
+        acDropdown.querySelectorAll('[data-ac-idx]').forEach((btn) => {
+          btn.addEventListener('mousedown', (ev) => {
+            ev.preventDefault();
+            const chosen = acResults[Number(btn.dataset.acIdx)];
+            if (chosen) chooseEpiForQty(chosen);
+          });
+        });
+
+        const activeOpt = acDropdown.querySelector('.saida-ac-option--active');
+        if (activeOpt && typeof activeOpt.scrollIntoView === 'function') {
+          activeOpt.scrollIntoView({ block: 'nearest' });
+        }
+      };
+
+      const chooseEpiForQty = (epi) => {
+        selectedEpi = epi;
+        searchInput.value = `${epi.nome}${epi.tamanho ? ` (${epi.tamanho})` : ''}`;
+        unitLabelEl.textContent = epi.unidade || 'un';
+        closeAutocomplete();
+
+        const rem = getRemainingAvailableForEpi(epi.id);
+        setAddbarHint(
+          `Selecionado: ${epi.nome}${epi.marca ? ` (${epi.marca})` : ''} — Disponível: ${formatNumber(
+            rem
+          )} ${epi.unidade || 'un'}`,
+          rem <= 0
         );
 
-        const rowIndex = rows.indexOf(activeRow);
-        const epiId = activeRow.querySelector('.saida-item-material').value;
-        const epi = epiById.get(epiId) || null;
-        const meta = rowMeta.get(activeRowId) || {
+        if (!qtyInput.value) qtyInput.value = '1';
+        qtyInput.focus();
+        qtyInput.select();
+      };
+
+      const commitCurrentItem = () => {
+        if (!selectedEpi) {
+          const matches = filterEpisList(availableEpis, searchInput.value);
+          if (searchInput.value.trim() && matches.length > 0) {
+            selectedEpi = matches[0];
+          }
+        }
+        if (!selectedEpi) {
+          setAddbarHint('Selecione um EPI antes de adicionar.', true);
+          focusItemSearch(false);
+          return;
+        }
+
+        const qty = Number(qtyInput.value);
+        if (!Number.isFinite(qty) || qty <= 0) {
+          setAddbarHint('Informe uma quantidade válida maior que zero.', true);
+          qtyInput.focus();
+          qtyInput.select();
+          return;
+        }
+
+        const rem = getRemainingAvailableForEpi(selectedEpi.id);
+        if (qty > rem) {
+          setAddbarHint(
+            `Quantidade excede o saldo disponível (${formatNumber(rem)} ${
+              selectedEpi.unidade || 'un'
+            }).`,
+            true
+          );
+          qtyInput.focus();
+          qtyInput.select();
+          return;
+        }
+
+        itemSeq += 1;
+        const newUid = String(itemSeq);
+        itemsState.push({
+          uid: newUid,
+          epi_id: selectedEpi.id,
+          quantidade: Number(qty.toFixed(2)),
           observacao: '',
           foto_url: null,
           pendingFile: null,
           pendingPreviewUrl: null,
           saveAsCatalogFoto: false,
-        };
+        });
 
-        inspEyebrow.textContent = `Item #${rowIndex + 1} selecionado`;
+        activeItemUid = newUid;
+        selectedEpi = null;
+        searchInput.value = '';
+        qtyInput.value = '';
+        unitLabelEl.textContent = 'un';
+        closeAutocomplete();
+        setAddbarHint('');
+        feedback.className = 'form-feedback saida-pdv-feedback';
+        feedback.textContent = '';
+
+        renderItemsAndInspector();
+        focusItemSearch(false);
+      };
+
+      searchInput.addEventListener('input', () => {
+        selectedEpi = null;
+        unitLabelEl.textContent = 'un';
+        setAddbarHint('');
+        acActiveIdx = 0;
+        if (searchInput.value.trim().length > 0) {
+          renderAutocomplete();
+        } else {
+          closeAutocomplete();
+        }
+      });
+      searchInput.addEventListener('focus', () => {
+        if (!selectedEpi && searchInput.value.trim().length > 0) {
+          renderAutocomplete();
+        }
+      });
+      searchInput.addEventListener('blur', () => {
+        setTimeout(() => closeAutocomplete(), 120);
+      });
+      searchInput.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          if (!acOpen) {
+            acActiveIdx = 0;
+            renderAutocomplete();
+          } else if (acResults.length > 0) {
+            acActiveIdx = (acActiveIdx + 1) % acResults.length;
+            renderAutocomplete();
+          }
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (acOpen && acResults.length > 0) {
+            acActiveIdx = (acActiveIdx - 1 + acResults.length) % acResults.length;
+            renderAutocomplete();
+          }
+        } else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          const expectedLabel = selectedEpi
+            ? `${selectedEpi.nome}${selectedEpi.tamanho ? ` (${selectedEpi.tamanho})` : ''}`
+            : '';
+          if (selectedEpi && searchInput.value.trim() === expectedLabel) {
+            if (!qtyInput.value) qtyInput.value = '1';
+            qtyInput.focus();
+            qtyInput.select();
+            return;
+          }
+          const raw = searchInput.value.trim();
+          if (!raw) {
+            acActiveIdx = 0;
+            renderAutocomplete();
+            return;
+          }
+          const matches = acOpen ? acResults : filterEpisList(availableEpis, raw);
+          const chosen = matches[acActiveIdx] || matches[0];
+          if (chosen) {
+            chooseEpiForQty(chosen);
+          } else {
+            setAddbarHint(`Nenhum EPI encontrado para "${raw}".`, true);
+          }
+        }
+      });
+
+      qtyInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          commitCurrentItem();
+        }
+      });
+      confirmItemBtn.addEventListener('click', () => commitCurrentItem());
+
+      // ---- INSPECTOR (DIREITA) ----
+
+      const renderInspector = () => {
+        const activeItem = itemsState.find((i) => i.uid === activeItemUid) || null;
+        if (!activeItem) {
+          inspEyebrow.textContent = 'Nenhum EPI selecionado';
+          inspTitle.textContent = 'Adicione um EPI acima';
+          inspCa.style.display = 'none';
+          inspMeta.style.display = 'none';
+          inspPhotoStage.innerHTML = `
+            <div class="material-inspector__photo-empty">
+              <span class="material-inspector__photo-icon">${ICONS.camera}</span>
+              <strong>Nenhuma foto anexada</strong>
+              <span>Adicione um EPI na barra acima para visualizar ou anexar foto e observações.</span>
+            </div>
+          `;
+          inspPhotoSource.style.display = 'none';
+          inspPhotoUploadLabel.style.display = 'none';
+          inspPhotoRemove.style.display = 'none';
+          inspCatalogWrap.style.display = 'none';
+          inspCatalogObs.style.display = 'none';
+          inspItemObs.value = '';
+          inspItemObs.disabled = true;
+          return;
+        }
+
+        const itemIdx = itemsState.indexOf(activeItem);
+        const epi = epiById.get(activeItem.epi_id) || null;
+        inspEyebrow.textContent = `Item #${itemIdx + 1} selecionado`;
+        inspPhotoUploadLabel.style.display = 'inline-flex';
+        inspItemObs.disabled = false;
+
         if (epi) {
           inspTitle.innerHTML = `<span class="name-with-badge"><span>${escapeHtml(
             `${epi.nome}${epi.tamanho ? ` (${epi.tamanho})` : ''}`
@@ -2912,6 +4824,7 @@ function openSaidaEpiFormModal(
           }
           const chips = [
             epi.codigo ? `Código: ${epi.codigo}` : null,
+            epi.codigo_barras ? `EAN: ${epi.codigo_barras}` : null,
             `Disponível: ${formatNumber(getMax(epi.id))} ${epi.unidade || 'un'}`,
             epi.localizacao ? `Local: ${epi.localizacao}` : null,
           ].filter(Boolean);
@@ -2920,12 +4833,12 @@ function openSaidaEpiFormModal(
             .join('');
           inspMeta.style.display = 'flex';
         } else {
-          inspTitle.textContent = 'Selecione um EPI à esquerda';
+          inspTitle.textContent = 'EPI não encontrado';
           inspCa.style.display = 'none';
           inspMeta.style.display = 'none';
         }
 
-        const itemPhoto = meta.pendingPreviewUrl || meta.foto_url || null;
+        const itemPhoto = activeItem.pendingPreviewUrl || activeItem.foto_url || null;
         const catalogPhoto = epi && epi.foto_url ? epi.foto_url : null;
         const displayPhoto = itemPhoto || catalogPhoto;
 
@@ -2945,7 +4858,7 @@ function openSaidaEpiFormModal(
           inspPhotoStage.innerHTML = `
             <div class="material-inspector__photo-empty">
               <span class="material-inspector__photo-icon">${ICONS.camera}</span>
-              <strong>${epi ? 'EPI sem foto cadastrada' : 'Nenhuma foto selecionada'}</strong>
+              <strong>EPI sem foto cadastrada</strong>
               <span>Toque em "Adicionar Foto" para anexar uma imagem do EPI ou da entrega.</span>
             </div>
           `;
@@ -2954,9 +4867,9 @@ function openSaidaEpiFormModal(
         }
 
         inspPhotoRemove.style.display = itemPhoto ? 'inline-flex' : 'none';
-        if (meta.pendingFile && epi) {
+        if (activeItem.pendingFile && epi) {
           inspCatalogWrap.style.display = 'flex';
-          inspSaveCatalog.checked = Boolean(meta.saveAsCatalogFoto);
+          inspSaveCatalog.checked = Boolean(activeItem.saveAsCatalogFoto);
         } else {
           inspCatalogWrap.style.display = 'none';
         }
@@ -2971,244 +4884,294 @@ function openSaidaEpiFormModal(
           inspCatalogObs.style.display = 'none';
         }
 
-        if (inspItemObs.value !== (meta.observacao || '')) {
-          inspItemObs.value = meta.observacao || '';
+        if (inspItemObs.value !== (activeItem.observacao || '')) {
+          inspItemObs.value = activeItem.observacao || '';
         }
       };
 
-      const updateValidation = () => {
-        const rows = Array.from(listEl.querySelectorAll('.saida-item-row'));
-        countEl.textContent = rows.length === 1 ? '1 EPI' : `${rows.length} EPIs`;
-        const totals = new Map();
-        rows.forEach((r) => {
-          const id = r.querySelector('.saida-item-material').value;
-          const q = Number(r.querySelector('.saida-item-qty').value);
-          if (id && Number.isFinite(q) && q > 0) totals.set(id, (totals.get(id) || 0) + q);
-        });
-        rows.forEach((r, idx) => {
-          r.querySelector('.saida-item-row__index').textContent = `#${idx + 1}`;
-          r.querySelector('.saida-item-row__remove').disabled = rows.length <= 1;
-          const id = r.querySelector('.saida-item-material').value;
-          const hint = r.querySelector('.saida-item-row__hint');
-          const badgesEl = r.querySelector('.saida-item-row__badges');
-          const epi = epiById.get(id);
-          const meta = rowMeta.get(r.dataset.rowId) || {};
+      // ---- LISTA LIMPA DE EPIS ----
 
-          if (badgesEl) {
-            const pills = [];
-            if (meta.pendingPreviewUrl || meta.foto_url) {
-              pills.push('<span class="item-mini-badge item-mini-badge--photo">Foto</span>');
-            } else if (epi && epi.foto_url) {
-              pills.push('<span class="item-mini-badge">Foto cat.</span>');
-            }
-            if (meta.observacao && meta.observacao.trim()) {
-              pills.push('<span class="item-mini-badge item-mini-badge--obs">Obs.</span>');
-            }
-            badgesEl.innerHTML = pills.join('');
-          }
-
-          if (!epi) {
-            hint.textContent = '';
-            hint.className = 'saida-item-row__hint';
-            return;
-          }
-          const maxA = getMax(id);
-          const req = totals.get(id) || 0;
-          if (req > maxA) {
-            hint.textContent = `Excede o estoque! Solicitado: ${formatNumber(req)} ${
-              epi.unidade
-            } (disponível: ${formatNumber(maxA)} ${epi.unidade})`;
-            hint.className = 'saida-item-row__hint saida-item-row__hint--error';
+      const renderItemsAndInspector = () => {
+        const total = itemsState.length;
+        countEl.textContent = total === 1 ? '1 EPI' : `${total} EPIs`;
+        if (!submitBtn.dataset.submitting) {
+          if (isEdit) {
+            submitLabelEl.textContent =
+              total === 0 ? 'Salvar Alterações' : `Salvar Saída (${total})`;
           } else {
-            hint.textContent = `Disponível: ${formatNumber(maxA)} ${epi.unidade}`;
-            hint.className = 'saida-item-row__hint';
+            submitLabelEl.textContent =
+              total === 0 ? 'Finalizar Saída' : `Finalizar Saída (${total})`;
           }
+        }
+
+        if (total === 0) {
+          activeItemUid = null;
+          listEl.innerHTML = `
+            <div class="saida-clean-empty">
+              <p>Nenhum EPI adicionado ainda.</p>
+              <span>Digite o nome, CA, código interno ou código de barras acima e pressione <strong>Enter</strong>.</span>
+            </div>
+          `;
+          renderInspector();
+          return;
+        }
+
+        if (!itemsState.some((i) => i.uid === activeItemUid)) {
+          activeItemUid = itemsState[itemsState.length - 1].uid;
+        }
+
+        listEl.innerHTML = itemsState
+          .map((item, idx) => {
+            const epi = epiById.get(item.epi_id) || {};
+            const isActive = item.uid === activeItemUid;
+            const isEditingQty = item.uid === editingQtyUid;
+            const unit = epi.unidade || 'un';
+            return `
+              <div
+                class="saida-clean-row ${isActive ? 'saida-clean-row--active' : ''}"
+                data-item-uid="${escapeHtml(item.uid)}"
+              >
+                <div class="saida-clean-row__name">
+                  <span class="saida-clean-row__num mono">${idx + 1}</span>
+                  <span class="cell-primary name-with-badge">
+                    <span>${escapeHtml(epi.nome || 'EPI removido')}${
+              epi.tamanho ? ` (${escapeHtml(epi.tamanho)})` : ''
+            }</span>
+                    ${renderMarcaInline(epi.marca)}
+                  </span>
+                </div>
+
+                <div class="saida-clean-row__right">
+                  ${
+                    isEditingQty
+                      ? `
+                    <input
+                      type="number"
+                      class="input mono saida-clean-row__qty-edit"
+                      data-qty-edit-uid="${escapeHtml(item.uid)}"
+                      step="any"
+                      min="0.01"
+                      value="${escapeHtml(String(item.quantidade))}"
+                      data-custom-enter="1"
+                    />
+                  `
+                      : `
+                    <button
+                      type="button"
+                      class="saida-clean-row__qty mono"
+                      data-start-qty-edit="${escapeHtml(item.uid)}"
+                      title="Clique para alterar a quantidade"
+                    >
+                      ${escapeHtml(formatNumber(item.quantidade))} ${escapeHtml(unit)}
+                    </button>
+                  `
+                  }
+                  <button
+                    type="button"
+                    class="icon-btn icon-btn--danger saida-clean-row__remove"
+                    data-remove-uid="${escapeHtml(item.uid)}"
+                    title="Remover EPI"
+                    aria-label="Remover EPI"
+                  >
+                    ${ICONS.close}
+                  </button>
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+
+        listEl.querySelectorAll('.saida-clean-row').forEach((row) => {
+          row.addEventListener('click', (e) => {
+            if (e.target.closest('[data-remove-uid]') || e.target.closest('[data-qty-edit-uid]')) {
+              return;
+            }
+            activeItemUid = row.dataset.itemUid;
+            renderItemsAndInspector();
+          });
+        });
+
+        listEl.querySelectorAll('[data-start-qty-edit]').forEach((btn) => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const uid = btn.dataset.startQtyEdit;
+            activeItemUid = uid;
+            editingQtyUid = uid;
+            renderItemsAndInspector();
+            const editInput = listEl.querySelector(`[data-qty-edit-uid="${uid}"]`);
+            if (editInput) {
+              editInput.focus();
+              editInput.select();
+            }
+          });
+        });
+
+        listEl.querySelectorAll('[data-qty-edit-uid]').forEach((input) => {
+          const commitInlineQty = () => {
+            const uid = input.dataset.qtyEditUid;
+            const item = itemsState.find((i) => i.uid === uid);
+            const nextVal = Number(input.value);
+            if (item && Number.isFinite(nextVal) && nextVal > 0) {
+              const maxRem = getRemainingAvailableForEpi(item.epi_id, item.uid);
+              if (nextVal <= maxRem) {
+                item.quantidade = Number(nextVal.toFixed(2));
+                setAddbarHint('');
+              } else {
+                const epi = epiById.get(item.epi_id);
+                setAddbarHint(
+                  `Máximo disponível para "${(epi && epi.nome) || 'EPI'}": ${formatNumber(
+                    maxRem
+                  )} ${(epi && epi.unidade) || 'un'}.`,
+                  true
+                );
+              }
+            }
+            editingQtyUid = null;
+            renderItemsAndInspector();
+          };
+          input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              commitInlineQty();
+              focusItemSearch(false);
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              editingQtyUid = null;
+              renderItemsAndInspector();
+              focusItemSearch(false);
+            }
+          });
+          input.addEventListener('blur', commitInlineQty);
+        });
+
+        listEl.querySelectorAll('[data-remove-uid]').forEach((btn) => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const uid = btn.dataset.removeUid;
+            const idx = itemsState.findIndex((i) => i.uid === uid);
+            if (idx === -1) return;
+            const removed = itemsState[idx];
+            if (removed.pendingPreviewUrl) URL.revokeObjectURL(removed.pendingPreviewUrl);
+            itemsState.splice(idx, 1);
+            if (editingQtyUid === uid) editingQtyUid = null;
+            if (activeItemUid === uid) {
+              activeItemUid = itemsState[idx]
+                ? itemsState[idx].uid
+                : itemsState[idx - 1]
+                ? itemsState[idx - 1].uid
+                : null;
+            }
+            renderItemsAndInspector();
+          });
         });
 
         renderInspector();
       };
 
-      const setActiveRow = (id) => {
-        if (!id) return;
-        activeRowId = id;
-        renderInspector();
-      };
+      // ---- INSPECTOR EVENTS ----
 
       inspItemObs.addEventListener('input', () => {
-        if (!activeRowId) return;
-        const meta = rowMeta.get(activeRowId);
-        if (!meta) return;
-        meta.observacao = inspItemObs.value;
-        updateValidation();
+        const activeItem = itemsState.find((i) => i.uid === activeItemUid);
+        if (activeItem) activeItem.observacao = inspItemObs.value;
       });
 
       inspPhotoInput.addEventListener('change', (e) => {
         const file = e.target.files && e.target.files[0];
-        if (!file || !activeRowId) return;
-        const meta = rowMeta.get(activeRowId);
-        if (!meta) return;
-        if (meta.pendingPreviewUrl) URL.revokeObjectURL(meta.pendingPreviewUrl);
-        meta.pendingFile = file;
-        meta.pendingPreviewUrl = URL.createObjectURL(file);
-
-        const activeRow = getActiveRowEl();
-        const epiId = activeRow ? activeRow.querySelector('.saida-item-material').value : '';
-        const epi = epiById.get(epiId);
-        meta.saveAsCatalogFoto = Boolean(epi && !epi.foto_url);
-
+        const activeItem = itemsState.find((i) => i.uid === activeItemUid);
+        if (!file || !activeItem) return;
+        if (activeItem.pendingPreviewUrl) URL.revokeObjectURL(activeItem.pendingPreviewUrl);
+        activeItem.pendingFile = file;
+        activeItem.pendingPreviewUrl = URL.createObjectURL(file);
+        const epi = epiById.get(activeItem.epi_id);
+        activeItem.saveAsCatalogFoto = Boolean(epi && !epi.foto_url);
         inspPhotoInput.value = '';
-        updateValidation();
+        renderInspector();
       });
 
       inspPhotoRemove.addEventListener('click', () => {
-        if (!activeRowId) return;
-        const meta = rowMeta.get(activeRowId);
-        if (!meta) return;
-        if (meta.pendingPreviewUrl) URL.revokeObjectURL(meta.pendingPreviewUrl);
-        meta.pendingFile = null;
-        meta.pendingPreviewUrl = null;
-        meta.foto_url = null;
-        meta.saveAsCatalogFoto = false;
-        updateValidation();
+        const activeItem = itemsState.find((i) => i.uid === activeItemUid);
+        if (!activeItem) return;
+        if (activeItem.pendingPreviewUrl) URL.revokeObjectURL(activeItem.pendingPreviewUrl);
+        activeItem.pendingFile = null;
+        activeItem.pendingPreviewUrl = null;
+        activeItem.foto_url = null;
+        activeItem.saveAsCatalogFoto = false;
+        renderInspector();
       });
 
       inspSaveCatalog.addEventListener('change', () => {
-        if (!activeRowId) return;
-        const meta = rowMeta.get(activeRowId);
-        if (meta) meta.saveAsCatalogFoto = inspSaveCatalog.checked;
+        const activeItem = itemsState.find((i) => i.uid === activeItemUid);
+        if (activeItem) activeItem.saveAsCatalogFoto = inspSaveCatalog.checked;
       });
 
-      const addRow = (
-        epiId = '',
-        qty = '1',
-        focusSelect = false,
-        initialItemObs = '',
-        initialItemFoto = null
-      ) => {
-        rowSeq += 1;
-        const idStr = String(rowSeq);
-        rowMeta.set(idStr, {
-          observacao: initialItemObs || '',
-          foto_url: initialItemFoto || null,
-          pendingFile: null,
-          pendingPreviewUrl: null,
-          saveAsCatalogFoto: false,
-        });
+      // ---- FINALIZAR SAÍDA DE EPI ----
 
-        const row = document.createElement('div');
-        row.className = 'saida-item-row saida-item-row--selectable';
-        row.dataset.rowId = idStr;
-        row.innerHTML = `
-          <div class="saida-item-row__controls">
-            <span class="saida-item-row__index mono">#1</span>
-            <select class="input saida-item-material" required>${buildOptions(epiId)}</select>
-            <input type="number" class="input mono saida-item-qty" step="any" min="0.01" placeholder="Qtd." value="${escapeHtml(
-              qty
-            )}" required />
-            <button type="button" class="icon-btn icon-btn--danger saida-item-row__remove" title="Remover">${
-              ICONS.close
-            }</button>
-          </div>
-          <div class="saida-item-row__foot">
-            <div class="saida-item-row__hint"></div>
-            <div class="saida-item-row__badges"></div>
-          </div>
-        `;
-        row.addEventListener('click', (e) => {
-          if (e.target.closest('.saida-item-row__remove')) return;
-          setActiveRow(idStr);
-        });
-        row.addEventListener('focusin', () => setActiveRow(idStr));
-        row.querySelector('.saida-item-material').addEventListener('change', () => {
-          setActiveRow(idStr);
-          updateValidation();
-        });
-        row.querySelector('.saida-item-qty').addEventListener('input', updateValidation);
-        row.querySelector('.saida-item-row__remove').addEventListener('click', () => {
-          if (listEl.querySelectorAll('.saida-item-row').length <= 1) return;
-          const meta = rowMeta.get(idStr);
-          if (meta && meta.pendingPreviewUrl) URL.revokeObjectURL(meta.pendingPreviewUrl);
-          rowMeta.delete(idStr);
-          row.remove();
-          if (activeRowId === idStr) {
-            const first = listEl.querySelector('.saida-item-row');
-            activeRowId = first ? first.dataset.rowId : null;
-          }
-          updateValidation();
-        });
-        listEl.appendChild(row);
-        if (!activeRowId || focusSelect) activeRowId = idStr;
-        updateValidation();
-        if (focusSelect) row.querySelector('.saida-item-material').focus();
-      };
+      const handleSubmitSaidaEpi = async () => {
+        if (submitBtn.dataset.submitting) return;
+        feedback.className = 'form-feedback saida-pdv-feedback';
+        feedback.textContent = '';
 
-      if (isEdit) {
-        (existingNota.itens || []).forEach((i) =>
-          addRow(i.epi_id, String(i.quantidade), false, i.observacao || '', i.foto_url || null)
-        );
-      } else if (preselectedKit && (preselectedKit.itens || []).length > 0) {
-        preselectedKit.itens.forEach((i) => addRow(i.epi_id, String(i.quantidade), false));
-      } else {
-        addRow(preselectedEpiId, '1', false);
-      }
+        if (selectedEpi && Number(qtyInput.value) > 0) {
+          const prevLen = itemsState.length;
+          commitCurrentItem();
+          if (itemsState.length === prevLen) return;
+        }
 
-      const kitSelect = modal.querySelector('#es-kit-load');
-      if (kitSelect) {
-        kitSelect.addEventListener('change', (e) => {
-          const kit = kits.find((k) => k.id === e.target.value);
-          if (!kit) {
-            chosenKitId = null;
-            chosenKitNome = null;
+        if (itemsState.length === 0) {
+          feedback.className = 'form-feedback form-feedback--error saida-pdv-feedback';
+          feedback.textContent = 'Adicione pelo menos um EPI na nota antes de finalizar.';
+          focusItemSearch(false);
+          return;
+        }
+
+        if (!selectedFuncionarioId) {
+          feedback.className = 'form-feedback form-feedback--error saida-pdv-feedback';
+          feedback.textContent = 'Selecione o colaborador responsável pela retirada (F5).';
+          openColabOverlay();
+          return;
+        }
+
+        const totals = new Map();
+        for (let i = 0; i < itemsState.length; i += 1) {
+          const item = itemsState[i];
+          if (!item.epi_id || !Number.isFinite(item.quantidade) || item.quantidade <= 0) {
+            feedback.className = 'form-feedback form-feedback--error saida-pdv-feedback';
+            feedback.textContent = `Verifique a quantidade do item #${i + 1}.`;
             return;
           }
-          chosenKitId = kit.id;
-          chosenKitNome = kit.nome;
-          revokeAllPreviews();
-          rowMeta.clear();
-          activeRowId = null;
-          listEl.innerHTML = '';
-          (kit.itens || []).forEach((i) => addRow(i.epi_id, String(i.quantidade), false));
-        });
-      }
+          totals.set(item.epi_id, (totals.get(item.epi_id) || 0) + item.quantidade);
+        }
 
-      modal
-        .querySelector('#es-add-item')
-        .addEventListener('click', () => addRow('', '1', true));
+        for (const [epiId, totalQty] of totals.entries()) {
+          const epi = epiById.get(epiId);
+          const maxAvail = getMax(epiId);
+          if (epi && totalQty > maxAvail) {
+            feedback.className = 'form-feedback form-feedback--error saida-pdv-feedback';
+            feedback.textContent = `Estoque insuficiente para "${epi.nome}". Solicitado: ${formatNumber(
+              totalQty
+            )} ${epi.unidade}, máximo disponível: ${formatNumber(maxAvail)} ${epi.unidade}.`;
+            return;
+          }
+        }
 
-      modal.querySelector('#epi-saida-form').addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const fb = modal.querySelector('#es-fb');
-        fb.className = 'form-feedback';
-        fb.textContent = '';
-
-        const funcionario_id = modal.querySelector('#es-func').value;
-        const rawDataSaida = modal.querySelector('#es-data').value;
+        const rawDataSaida = dataInput ? dataInput.value : initialDateValue;
         const data_saida =
           rawDataSaida === initialDateValue
             ? isEdit
               ? existingNota.data_saida
               : new Date().toISOString()
             : rawDataSaida;
-        const observacao = modal.querySelector('#es-obs').value;
-        const rawItens = Array.from(listEl.querySelectorAll('.saida-item-row')).map((r) => {
-          const meta = rowMeta.get(r.dataset.rowId) || {};
-          return {
-            epi_id: r.querySelector('.saida-item-material').value,
-            quantidade: Number(r.querySelector('.saida-item-qty').value),
-            observacao: meta.observacao || null,
-            foto_url: meta.foto_url || null,
-            pendingFile: meta.pendingFile || null,
-            saveAsCatalogFoto: Boolean(meta.saveAsCatalogFoto),
-          };
-        });
 
         submitBtn.disabled = true;
-        const hasPendingPhotos = rawItens.some((i) => Boolean(i.pendingFile));
-        submitBtn.textContent = hasPendingPhotos ? 'Enviando fotos...' : 'Salvando...';
+        submitBtn.dataset.submitting = '1';
+        const hasPendingPhotos = itemsState.some((i) => Boolean(i.pendingFile));
+        submitLabelEl.textContent = hasPendingPhotos ? 'Enviando fotos...' : 'Salvando...';
+
         try {
           const itens = [];
-          for (let i = 0; i < rawItens.length; i += 1) {
-            const item = rawItens[i];
+          for (let i = 0; i < itemsState.length; i += 1) {
+            const item = itemsState[i];
             let finalFotoUrl = item.foto_url;
             if (item.pendingFile) {
               finalFotoUrl = await uploadNotaFoto(
@@ -3223,27 +5186,27 @@ function openSaidaEpiFormModal(
             itens.push({
               epi_id: item.epi_id,
               quantidade: item.quantidade,
-              observacao: item.observacao,
+              observacao: item.observacao || null,
               foto_url: finalFotoUrl,
             });
           }
 
-          submitBtn.textContent = 'Salvando...';
+          submitLabelEl.textContent = 'Salvando...';
           if (isEdit) {
             await atualizarNotaSaidaEpi(existingNota.id, {
-              funcionario_id,
+              funcionario_id: selectedFuncionarioId,
               itens,
-              observacao,
+              observacao: notaObservacao || null,
               data_saida,
             });
             showToast('Saída de EPI atualizada!', 'success');
           } else {
             await criarNotaSaidaEpi({
-              funcionario_id,
+              funcionario_id: selectedFuncionarioId,
               itens,
               kit_id: chosenKitId,
               kit_nome: chosenKitNome,
-              observacao,
+              observacao: notaObservacao || null,
               data_saida,
             });
             state.epiSubTab = 'saidas';
@@ -3253,12 +5216,138 @@ function openSaidaEpiFormModal(
           closeModal();
           await ctx.onRefresh(true);
         } catch (err) {
-          fb.className = 'form-feedback form-feedback--error';
-          fb.textContent = err.message || 'Erro ao registrar saída de EPI.';
+          feedback.className = 'form-feedback form-feedback--error saida-pdv-feedback';
+          feedback.textContent = err.message || 'Erro ao registrar saída de EPI.';
           submitBtn.disabled = false;
-          submitBtn.textContent = isEdit ? 'Salvar Alterações' : 'Confirmar Saída de EPI';
+          delete submitBtn.dataset.submitting;
+          renderItemsAndInspector();
         }
+      };
+
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        handleSubmitSaidaEpi();
       });
+
+      voltarBtn.addEventListener('click', () => {
+        revokeAllPreviews();
+        closeModal();
+      });
+
+      // ---- ATALHOS DE TECLADO ----
+
+      const handleSaidaEpiKeydown = (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          setConfigMenuOpen(false);
+          if (!obsOverlay.hidden) closeObsOverlay(true, false);
+          if (!colabOverlay.hidden) closeColabOverlay(false);
+          if (kitOverlay && !kitOverlay.hidden) closeKitOverlay(false);
+          focusItemSearch(true);
+          return;
+        }
+
+        if (e.ctrlKey || e.altKey || e.metaKey) return;
+
+        if (e.key === 'F5') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (colabOverlay.hidden) openColabOverlay();
+          else closeColabOverlay(true);
+          return;
+        }
+
+        if (e.key === 'F4') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (obsOverlay.hidden) openObsOverlay();
+          else closeObsOverlay(true, true);
+          return;
+        }
+
+        if (e.key === 'F6' && kitOverlay) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (kitOverlay.hidden) openKitOverlay();
+          else closeKitOverlay(true);
+          return;
+        }
+
+        if (e.key === 'F2') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          setConfigMenuOpen(false);
+          if (!obsOverlay.hidden) closeObsOverlay(true, false);
+          if (!colabOverlay.hidden) closeColabOverlay(false);
+          if (kitOverlay && !kitOverlay.hidden) closeKitOverlay(false);
+          handleSubmitSaidaEpi();
+          return;
+        }
+
+        if (e.key === 'Escape') {
+          if (!configMenu.hidden) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            setConfigMenuOpen(false);
+            return;
+          }
+          if (!colabOverlay.hidden) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            closeColabOverlay(true);
+            return;
+          }
+          if (!obsOverlay.hidden) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            closeObsOverlay(true, true);
+            return;
+          }
+          if (kitOverlay && !kitOverlay.hidden) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            closeKitOverlay(true);
+            return;
+          }
+          if (acOpen) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            closeAutocomplete();
+            return;
+          }
+        }
+      };
+
+      document.addEventListener('keydown', handleSaidaEpiKeydown, true);
+
+      renderTopNavState();
+      renderItemsAndInspector();
+
+      let initialFocusTimer = null;
+      if (preselectedEpiId && epiById.has(preselectedEpiId)) {
+        chooseEpiForQty(epiById.get(preselectedEpiId));
+      } else {
+        focusItemSearch(false);
+        initialFocusTimer = setTimeout(() => {
+          if (
+            document.body.contains(searchInput) &&
+            colabOverlay.hidden &&
+            obsOverlay.hidden &&
+            (!kitOverlay || kitOverlay.hidden) &&
+            document.activeElement !== searchInput &&
+            !modal.contains(document.activeElement)
+          ) {
+            searchInput.focus();
+          }
+        }, 80);
+      }
+
+      return () => {
+        if (initialFocusTimer) clearTimeout(initialFocusTimer);
+        document.removeEventListener('keydown', handleSaidaEpiKeydown, true);
+        revokeAllPreviews();
+      };
     },
   });
 }

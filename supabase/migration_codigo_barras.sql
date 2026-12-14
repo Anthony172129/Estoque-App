@@ -1,5 +1,5 @@
 -- ============================================================================
--- MIGRAÇÃO: CÓDIGO DE BARRAS NOS MATERIAIS
+-- MIGRAÇÃO: CÓDIGO DE BARRAS NOS MATERIAIS E EPIS
 -- ============================================================================
 -- Instruções:
 -- 1. Acesse o painel do Supabase -> SQL Editor -> New query
@@ -8,4 +8,7 @@
 -- ============================================================================
 
 alter table public.materiais
+  add column if not exists codigo_barras text;
+
+alter table public.epis
   add column if not exists codigo_barras text;

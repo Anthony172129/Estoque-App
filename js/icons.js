@@ -229,4 +229,11 @@ export const ICONS = {
     <circle cx="12" cy="12" r="1.75"></circle>
     <circle cx="12" cy="19" r="1.75"></circle>
   </svg>`,
+
+  truck: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <rect x="1" y="3" width="15" height="13"></rect>
+    <polygon points="16 8 20 8 23 11 23 16 16 16 16 8"></polygon>
+    <circle cx="5.5" cy="18.5" r="2.5"></circle>
+    <circle cx="18.5" cy="18.5" r="2.5"></circle>
+  </svg>`,
 };

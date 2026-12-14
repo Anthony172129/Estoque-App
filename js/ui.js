@@ -15,6 +15,14 @@ export function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
+export function normalizeSearchText(value) {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
 export function formatNumber(value) {
   const num = Number(value);
   if (!Number.isFinite(num)) return '0';

@@ -62,6 +62,7 @@ import { renderEpiView, handleEpiShortcut } from './epiView.js';
 import { renderRelatorioView } from './relatorioView.js';
 import {
   escapeHtml,
+  normalizeSearchText,
   formatNumber,
   formatDateTime,
   toLocalDateTimeInput,
@@ -2623,114 +2624,388 @@ function openMovimentacaoModal(tipo, preselectedMaterialId = '') {
     return;
   }
 
+  openEntradaFormModal({
+    availableMateriais,
+    preselectedMaterialId,
+  });
+}
+
+function openEntradaFormModal({ availableMateriais, preselectedMaterialId = '' }) {
+  const materialById = new Map(availableMateriais.map((m) => [m.id, m]));
+  const defaultDateValue = toLocalDateTimeInput();
+  let itemSeq = 0;
+  let entradaFornecedor = '';
+  let entradaObservacao = '';
+  const selectedFiles = [];
+  const itemsState = [];
+  let activeItemUid = null;
+  let editingQtyUid = null;
+
   openModal({
-    title: 'Registrar Entrada de Material',
-    subtitle: 'O saldo será somado automaticamente ao estoque.',
+    title: 'Entrada',
+    subtitle: '',
     size: 'full',
     bodyHtml: `
-      <form id="mov-form" class="form-stack fullscreen-form">
-        <div class="field">
-          <label for="mov-material" class="field__label">Material *</label>
-          <select id="mov-material" class="input" required>
-            <option value="">Selecione o material...</option>
-            ${availableMateriais
-              .map(
-                (m) => `
-              <option value="${escapeHtml(m.id)}" ${
-                  preselectedMaterialId === m.id ? 'selected' : ''
-                }>
-                ${escapeHtml(m.codigo ? `[${m.codigo}] ` : '')}${escapeHtml(m.nome)}${
-                  m.marca ? ` • ${escapeHtml(m.marca)}` : ''
-                } — Saldo: ${escapeHtml(formatNumber(m.quantidade_atual))} ${escapeHtml(
-                  m.unidade || 'un'
-                )}
-              </option>
-            `
-              )
-              .join('')}
-          </select>
-        </div>
+      <form id="entrada-form" class="saida-pdv-form" data-custom-enter-zone="1" novalidate>
+        <!-- TOP NAV FIXA -->
+        <nav class="saida-topnav" aria-label="Ações da Entrada">
+          <div class="saida-topnav__left">
+            <button type="button" class="saida-topnav__btn" id="ent-nav-voltar" title="Voltar (Esc)">
+              <span class="btn__icon">${ICONS.arrowLeft}</span>
+              <span>Voltar</span>
+            </button>
 
-        <div class="form-row">
-          <div class="field">
-            <label for="mov-quantidade" class="field__label">Quantidade *</label>
-            <input
-              type="number"
-              id="mov-quantidade"
-              class="input mono"
-              step="any"
-              min="0.01"
-              placeholder="Ex: 5"
-              required
-            />
+            <button type="button" class="saida-topnav__btn" id="ent-nav-obs" title="Observação da entrada (F4)">
+              <span class="btn__icon">${ICONS.note}</span>
+              <span>Observação</span>
+              <span class="saida-topnav__dot" id="ent-obs-dot" hidden></span>
+              <kbd class="kbd-hint hide-sm">F4</kbd>
+            </button>
+
+            <div class="saida-topnav__colab-group">
+              <button type="button" class="saida-topnav__btn" id="ent-nav-forn" title="Informar Fornecedor / NF (F5)">
+                <span class="btn__icon">${ICONS.truck}</span>
+                <span>Fornecedor</span>
+                <kbd class="kbd-hint hide-sm">F5</kbd>
+              </button>
+              <div class="saida-topnav__colab-name" id="ent-selected-forn" aria-live="polite"></div>
+            </div>
+
+            <label class="saida-topnav__btn" id="ent-nav-fotos-label" title="Anexar fotos da entrada / NF">
+              <span class="btn__icon">${ICONS.camera}</span>
+              <span>Fotos</span>
+              <span class="count-pill" id="ent-fotos-count" hidden>0</span>
+              <input type="file" id="ent-fotos-input" accept="image/*" multiple hidden />
+            </label>
           </div>
 
-          <div class="field">
-            <label for="mov-data" class="field__label">Data / Hora</label>
-            <input
-              type="datetime-local"
-              id="mov-data"
-              class="input"
-              value="${toLocalDateTimeInput()}"
-              required
-            />
+          <div class="saida-topnav__right">
+            <div class="saida-config-anchor">
+              <button
+                type="button"
+                class="icon-btn saida-topnav__more"
+                id="ent-nav-config"
+                aria-label="Configurações da entrada"
+                aria-haspopup="true"
+                aria-expanded="false"
+                title="Configurações"
+              >
+                ${ICONS.moreVertical}
+              </button>
+
+              <div class="saida-config-menu" id="ent-config-menu" hidden>
+                <div class="saida-config-menu__section">
+                  <label for="ent-data" class="field__label">Data / Hora da Entrada</label>
+                  <input
+                    type="datetime-local"
+                    id="ent-data"
+                    class="input"
+                    value="${escapeHtml(defaultDateValue)}"
+                  />
+                </div>
+                <div class="saida-config-menu__divider"></div>
+                <div class="saida-config-menu__section">
+                  <span class="field__label">Atalhos rápidos</span>
+                  <ul class="saida-shortcuts-list">
+                    <li><span>Focar busca de item</span><kbd class="kbd-hint">Ctrl+Enter</kbd></li>
+                    <li><span>Selecionar / Adicionar</span><kbd class="kbd-hint">Enter</kbd></li>
+                    <li><span>Observação</span><kbd class="kbd-hint">F4</kbd></li>
+                    <li><span>Fornecedor / NF</span><kbd class="kbd-hint">F5</kbd></li>
+                    <li><span>Finalizar entrada</span><kbd class="kbd-hint">F2</kbd></li>
+                  </ul>
+                </div>
+                <div class="saida-config-menu__divider"></div>
+                <button type="button" class="saida-config-menu__action saida-config-menu__action--danger" id="ent-config-clear">
+                  <span class="btn__icon">${ICONS.trash}</span>
+                  <span>Limpar itens da entrada</span>
+                </button>
+              </div>
+            </div>
           </div>
+        </nav>
+
+        <!-- BOX FIXA: ADICIONAR ITEM -->
+        <div class="saida-addbar">
+          <div class="saida-addbar__row">
+            <div class="saida-addbar__search-wrap">
+              <span class="search-box__icon">${ICONS.search}</span>
+              <input
+                type="text"
+                id="ent-item-search"
+                class="input input--search saida-addbar__search-input"
+                placeholder="Adicionar item (código interno, código de barras ou nome)..."
+                autocomplete="off"
+                spellcheck="false"
+                data-custom-enter="1"
+              />
+              <kbd class="kbd-hint saida-addbar__kbd hide-sm">Ctrl+Enter</kbd>
+              <div class="saida-ac-dropdown" id="ent-ac-dropdown" role="listbox" hidden></div>
+            </div>
+
+            <div class="saida-addbar__qty-wrap">
+              <input
+                type="number"
+                id="ent-item-qty"
+                class="input mono saida-addbar__qty-input"
+                step="any"
+                min="0.01"
+                placeholder="Qtd."
+                aria-label="Quantidade de entrada"
+                data-custom-enter="1"
+              />
+              <span class="saida-addbar__unit mono" id="ent-item-unit">un</span>
+            </div>
+
+            <button
+              type="button"
+              class="btn btn--success saida-addbar__confirm"
+              id="ent-item-confirm"
+              title="Adicionar item à entrada (Enter)"
+            >
+              <span class="btn__icon">${ICONS.plus}</span>
+              <span class="hide-sm">Adicionar</span>
+            </button>
+          </div>
+          <div class="saida-addbar__status" id="ent-addbar-hint" aria-live="polite"></div>
         </div>
 
-        <div class="field">
-          <label for="mov-fornecedor" class="field__label">Fornecedor / Nota Fiscal</label>
-          <input
-            type="text"
-            id="mov-fornecedor"
-            class="input"
-            placeholder="Ex: Distribuidora Silva — NF 1042"
-          />
+        <!-- ÁREA PRINCIPAL: LISTA DE ITENS (ESQUERDA) + DETALHES / FOTOS (DIREITA) -->
+        <div class="saida-workspace">
+          <div class="saida-items-pane">
+            <div class="saida-items-pane__head">
+              <span class="field__label">Itens da Entrada</span>
+              <span class="saida-items__count" id="ent-items-count">0 itens</span>
+            </div>
+            <div class="saida-clean-list" id="ent-items-list"></div>
+          </div>
+
+          <aside class="nota-split__right saida-inspector-pane" aria-label="Detalhes e fotos da entrada">
+            <div class="material-inspector" id="ent-inspector">
+              <div class="material-inspector__head">
+                <div>
+                  <span class="material-inspector__eyebrow" id="ent-insp-eyebrow">Nenhum item selecionado</span>
+                  <h3 class="material-inspector__title" id="ent-insp-title">Adicione um item acima</h3>
+                </div>
+                <span class="tag" id="ent-insp-cat" style="display: none;"></span>
+              </div>
+
+              <div class="entrada-saldo-card" id="ent-insp-saldo" style="display: none;"></div>
+              <div class="material-inspector__meta" id="ent-insp-meta" style="display: none;"></div>
+
+              <div class="material-inspector__section">
+                <div class="material-inspector__section-head">
+                  <span class="field__label">Foto do Material (Catálogo)</span>
+                </div>
+                <div class="material-inspector__photo-stage" id="ent-insp-photo-stage">
+                  <div class="material-inspector__photo-empty">
+                    <span class="material-inspector__photo-icon">${ICONS.estoque}</span>
+                    <strong>Nenhum material selecionado</strong>
+                    <span>Adicione um material acima para visualizar os dados e o novo saldo.</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="material-inspector__section">
+                <div class="material-inspector__section-head">
+                  <span class="field__label">Fotos da Entrada / Nota Fiscal</span>
+                  <label class="btn btn--secondary btn--xs" style="cursor: pointer;">
+                    <span class="btn__icon">${ICONS.images}</span>
+                    <span>Anexar</span>
+                    <input type="file" id="ent-fotos-input-side" accept="image/*" multiple hidden />
+                  </label>
+                </div>
+                <div class="photo-thumbs" id="ent-thumbs"></div>
+                <span class="field__hint" id="ent-thumbs-empty">Nenhuma foto anexada. Toque em "Anexar" ou "Fotos" na barra superior.</span>
+              </div>
+            </div>
+          </aside>
         </div>
 
-        <div class="field">
-          <label for="mov-obs" class="field__label">Observação</label>
-          <textarea
-            id="mov-obs"
-            class="input textarea"
-            rows="3"
-            placeholder="Ex: Compra mensal, devolução em bom estado..."
-          ></textarea>
-        </div>
+        <div id="ent-feedback" class="form-feedback saida-pdv-feedback"></div>
 
-        <div class="field">
-          <label for="mov-fotos" class="field__label">Fotos da Entrada / Nota Fiscal (uma ou mais da galeria)</label>
-          <input
-            type="file"
-            id="mov-fotos"
-            class="input input--file"
-            accept="image/*"
-            multiple
-          />
-          <span class="field__hint">Toque para selecionar uma ou várias imagens da galeria do celular.</span>
-          <div class="photo-thumbs" id="mov-thumbs"></div>
-        </div>
-
-        <div id="mov-feedback" class="form-feedback"></div>
-
-        <div class="modal__footer">
-          <button type="button" class="btn btn--secondary" id="mov-cancel">Cancelar</button>
-          <button type="submit" class="btn btn--success" id="mov-submit">
-            Confirmar Entrada
+        <!-- RODAPÉ FIXO -->
+        <div class="modal__footer saida-pdv-footer">
+          <div class="saida-pdv-footer__hints hide-sm">
+            <span><kbd class="kbd-hint">Ctrl+Enter</kbd> Buscar item</span>
+            <span><kbd class="kbd-hint">F4</kbd> Observação</span>
+            <span><kbd class="kbd-hint">F5</kbd> Fornecedor</span>
+            <span><kbd class="kbd-hint">F2</kbd> Finalizar</span>
+          </div>
+          <button type="submit" class="btn btn--success" id="ent-submit">
+            <span id="ent-submit-label">Finalizar Entrada</span>
+            <kbd class="kbd-hint hide-sm">F2</kbd>
           </button>
+        </div>
+
+        <!-- SUB-OVERLAY: FORNECEDOR / NF (F5) -->
+        <div class="saida-suboverlay saida-suboverlay--center" id="ent-forn-overlay" hidden>
+          <div class="saida-suboverlay__card saida-suboverlay__card--sm" role="dialog" aria-modal="true" aria-label="Fornecedor ou Nota Fiscal">
+            <div class="saida-suboverlay__head">
+              <div>
+                <h3 class="saida-suboverlay__title">Fornecedor / Nota Fiscal</h3>
+                <p class="saida-suboverlay__sub">Informe a origem ou o número da NF desta entrada</p>
+              </div>
+              <button type="button" class="icon-btn" id="ent-forn-close" aria-label="Fechar fornecedor">
+                ${ICONS.close}
+              </button>
+            </div>
+            <div class="saida-suboverlay__body">
+              <input
+                type="text"
+                id="ent-forn-input"
+                class="input"
+                placeholder="Ex: Distribuidora Silva — NF 1042"
+                autocomplete="off"
+                data-custom-enter="1"
+              />
+            </div>
+            <div class="saida-suboverlay__foot">
+              <button type="button" class="btn btn--ghost btn--sm" id="ent-forn-clear">Limpar</button>
+              <button type="button" class="btn btn--primary btn--sm" id="ent-forn-save">Concluir</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUB-OVERLAY: OBSERVAÇÃO DA ENTRADA (F4) -->
+        <div class="saida-suboverlay saida-suboverlay--center" id="ent-obs-overlay" hidden>
+          <div class="saida-suboverlay__card saida-suboverlay__card--sm" role="dialog" aria-modal="true" aria-label="Observação da Entrada">
+            <div class="saida-suboverlay__head">
+              <div>
+                <h3 class="saida-suboverlay__title">Observação da Entrada</h3>
+                <p class="saida-suboverlay__sub">Compra mensal, reposição, devolução ou detalhes</p>
+              </div>
+              <button type="button" class="icon-btn" id="ent-obs-close" aria-label="Fechar observação">
+                ${ICONS.close}
+              </button>
+            </div>
+            <div class="saida-suboverlay__body">
+              <textarea
+                id="ent-obs-input"
+                class="input textarea"
+                rows="4"
+                placeholder="Ex: Compra mensal, reposição de estoque..."
+                data-custom-enter="1"
+              ></textarea>
+            </div>
+            <div class="saida-suboverlay__foot">
+              <button type="button" class="btn btn--ghost btn--sm" id="ent-obs-clear">Limpar</button>
+              <button type="button" class="btn btn--primary btn--sm" id="ent-obs-save">Concluir</button>
+            </div>
+          </div>
         </div>
       </form>
     `,
     onMount(modal) {
-      modal.querySelector('#mov-cancel').addEventListener('click', () => closeModal());
-      const fotosInput = modal.querySelector('#mov-fotos');
-      const thumbsEl = modal.querySelector('#mov-thumbs');
-      const selectedFiles = [];
+      modal.dataset.f2Submit = '1';
+      modal.classList.add('modal--saida-pdv');
+
+      const form = modal.querySelector('#entrada-form');
+      const voltarBtn = modal.querySelector('#ent-nav-voltar');
+      const obsNavBtn = modal.querySelector('#ent-nav-obs');
+      const obsDotEl = modal.querySelector('#ent-obs-dot');
+      const fornNavBtn = modal.querySelector('#ent-nav-forn');
+      const selectedFornEl = modal.querySelector('#ent-selected-forn');
+      const fotosCountEl = modal.querySelector('#ent-fotos-count');
+      const fotosNavLabel = modal.querySelector('#ent-nav-fotos-label');
+      const fotosInputTop = modal.querySelector('#ent-fotos-input');
+      const fotosInputSide = modal.querySelector('#ent-fotos-input-side');
+      const thumbsEl = modal.querySelector('#ent-thumbs');
+      const thumbsEmptyEl = modal.querySelector('#ent-thumbs-empty');
+      const configNavBtn = modal.querySelector('#ent-nav-config');
+      const configMenu = modal.querySelector('#ent-config-menu');
+      const configClearBtn = modal.querySelector('#ent-config-clear');
+      const dataInput = modal.querySelector('#ent-data');
+
+      const searchInput = modal.querySelector('#ent-item-search');
+      const acDropdown = modal.querySelector('#ent-ac-dropdown');
+      const qtyInput = modal.querySelector('#ent-item-qty');
+      const unitLabelEl = modal.querySelector('#ent-item-unit');
+      const confirmItemBtn = modal.querySelector('#ent-item-confirm');
+      const addbarHintEl = modal.querySelector('#ent-addbar-hint');
+
+      const listEl = modal.querySelector('#ent-items-list');
+      const countEl = modal.querySelector('#ent-items-count');
+      const submitBtn = modal.querySelector('#ent-submit');
+      const submitLabelEl = modal.querySelector('#ent-submit-label');
+      const feedback = modal.querySelector('#ent-feedback');
+
+      const fornOverlay = modal.querySelector('#ent-forn-overlay');
+      const fornCloseBtn = modal.querySelector('#ent-forn-close');
+      const fornInput = modal.querySelector('#ent-forn-input');
+      const fornClearBtn = modal.querySelector('#ent-forn-clear');
+      const fornSaveBtn = modal.querySelector('#ent-forn-save');
+
+      const obsOverlay = modal.querySelector('#ent-obs-overlay');
+      const obsCloseBtn = modal.querySelector('#ent-obs-close');
+      const obsInput = modal.querySelector('#ent-obs-input');
+      const obsClearBtn = modal.querySelector('#ent-obs-clear');
+      const obsSaveBtn = modal.querySelector('#ent-obs-save');
+
+      const inspEyebrow = modal.querySelector('#ent-insp-eyebrow');
+      const inspTitle = modal.querySelector('#ent-insp-title');
+      const inspCat = modal.querySelector('#ent-insp-cat');
+      const inspSaldo = modal.querySelector('#ent-insp-saldo');
+      const inspMeta = modal.querySelector('#ent-insp-meta');
+      const inspPhotoStage = modal.querySelector('#ent-insp-photo-stage');
+
+      let selectedMaterial = null;
+      let acResults = [];
+      let acActiveIdx = 0;
+      let acOpen = false;
+
+      const revokeAllFiles = () => {
+        selectedFiles.forEach((f) => URL.revokeObjectURL(f.previewUrl));
+      };
+
+      const focusItemSearch = (selectAll = true) => {
+        requestAnimationFrame(() => {
+          searchInput.focus();
+          if (selectAll && typeof searchInput.select === 'function') {
+            searchInput.select();
+          }
+        });
+      };
+
+      const getAddedQtyForMat = (matId) =>
+        itemsState.reduce(
+          (acc, item) =>
+            item.material_id === matId ? Number((acc + item.quantidade).toFixed(2)) : acc,
+          0
+        );
+
+      const setAddbarHint = (text = '', isError = false) => {
+        addbarHintEl.textContent = text;
+        addbarHintEl.className = isError
+          ? 'saida-addbar__status saida-addbar__status--error'
+          : 'saida-addbar__status';
+      };
+
+      const renderTopNavState = () => {
+        const hasObs = Boolean(entradaObservacao && entradaObservacao.trim());
+        obsDotEl.hidden = !hasObs;
+        obsNavBtn.classList.toggle('saida-topnav__btn--filled', hasObs);
+
+        const hasForn = Boolean(entradaFornecedor && entradaFornecedor.trim());
+        fornNavBtn.classList.toggle('saida-topnav__btn--filled', hasForn);
+        selectedFornEl.innerHTML = hasForn
+          ? `<span class="saida-colab-chip"><span class="saida-colab-chip__name">${escapeHtml(
+              entradaFornecedor
+            )}</span></span>`
+          : '';
+
+        fotosCountEl.textContent = String(selectedFiles.length);
+        fotosCountEl.hidden = selectedFiles.length === 0;
+        fotosNavLabel.classList.toggle('saida-topnav__btn--filled', selectedFiles.length > 0);
+      };
 
       const renderThumbs = () => {
+        renderTopNavState();
         if (selectedFiles.length === 0) {
           thumbsEl.innerHTML = '';
+          thumbsEmptyEl.style.display = 'block';
           return;
         }
+        thumbsEmptyEl.style.display = 'none';
         thumbsEl.innerHTML = selectedFiles
           .map(
             (item, idx) => `
@@ -2755,69 +3030,774 @@ function openMovimentacaoModal(tipo, preselectedMaterialId = '') {
         });
       };
 
-      fotosInput.addEventListener('change', () => {
-        const files = Array.from(fotosInput.files || []);
-        files.forEach((file) => {
+      const handleFilesAdded = (fileList) => {
+        Array.from(fileList || []).forEach((file) => {
           if (file.type && file.type.startsWith('image/')) {
             selectedFiles.push({ file, previewUrl: URL.createObjectURL(file) });
           }
         });
-        fotosInput.value = '';
         renderThumbs();
+      };
+
+      fotosInputTop.addEventListener('change', () => {
+        handleFilesAdded(fotosInputTop.files);
+        fotosInputTop.value = '';
+      });
+      fotosInputSide.addEventListener('change', () => {
+        handleFilesAdded(fotosInputSide.files);
+        fotosInputSide.value = '';
       });
 
-      const form = modal.querySelector('#mov-form');
-      form.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const feedback = modal.querySelector('#mov-feedback');
-        const submit = modal.querySelector('#mov-submit');
-        feedback.className = 'form-feedback';
+      const setConfigMenuOpen = (open) => {
+        configMenu.hidden = !open;
+        configNavBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        configNavBtn.classList.toggle('saida-topnav__more--open', open);
+      };
+
+      configNavBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setConfigMenuOpen(configMenu.hidden);
+      });
+      modal.addEventListener('click', (e) => {
+        if (!configMenu.hidden && !e.target.closest('.saida-config-anchor')) {
+          setConfigMenuOpen(false);
+        }
+      });
+      configClearBtn.addEventListener('click', () => {
+        setConfigMenuOpen(false);
+        itemsState.length = 0;
+        activeItemUid = null;
+        editingQtyUid = null;
+        renderItemsAndInspector();
+        focusItemSearch(false);
+      });
+
+      // ---- FORNECEDOR OVERLAY (F5) ----
+
+      const openFornOverlay = () => {
+        setConfigMenuOpen(false);
+        if (!obsOverlay.hidden) closeObsOverlay(true, false);
+        fornInput.value = entradaFornecedor;
+        fornOverlay.hidden = false;
+        requestAnimationFrame(() => {
+          fornInput.focus();
+          fornInput.select();
+        });
+      };
+
+      const closeFornOverlay = (save = true, returnFocus = true) => {
+        if (save) {
+          entradaFornecedor = fornInput.value.trim();
+          renderTopNavState();
+        }
+        fornOverlay.hidden = true;
+        if (returnFocus) focusItemSearch(false);
+      };
+
+      fornNavBtn.addEventListener('click', () => openFornOverlay());
+      fornCloseBtn.addEventListener('click', () => closeFornOverlay(true, true));
+      fornSaveBtn.addEventListener('click', () => closeFornOverlay(true, true));
+      fornClearBtn.addEventListener('click', () => {
+        fornInput.value = '';
+        entradaFornecedor = '';
+        renderTopNavState();
+        fornInput.focus();
+      });
+      fornOverlay.addEventListener('click', (e) => {
+        if (e.target === fornOverlay) closeFornOverlay(true, true);
+      });
+      fornInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          closeFornOverlay(true, true);
+        }
+      });
+
+      // ---- OBSERVAÇÃO OVERLAY (F4) ----
+
+      const openObsOverlay = () => {
+        setConfigMenuOpen(false);
+        if (!fornOverlay.hidden) closeFornOverlay(true, false);
+        obsInput.value = entradaObservacao;
+        obsOverlay.hidden = false;
+        requestAnimationFrame(() => {
+          obsInput.focus();
+          obsInput.setSelectionRange(obsInput.value.length, obsInput.value.length);
+        });
+      };
+
+      const closeObsOverlay = (save = true, returnFocus = true) => {
+        if (save) {
+          entradaObservacao = obsInput.value.trim();
+          renderTopNavState();
+        }
+        obsOverlay.hidden = true;
+        if (returnFocus) focusItemSearch(false);
+      };
+
+      obsNavBtn.addEventListener('click', () => openObsOverlay());
+      obsCloseBtn.addEventListener('click', () => closeObsOverlay(true, true));
+      obsSaveBtn.addEventListener('click', () => closeObsOverlay(true, true));
+      obsClearBtn.addEventListener('click', () => {
+        obsInput.value = '';
+        entradaObservacao = '';
+        renderTopNavState();
+        obsInput.focus();
+      });
+      obsOverlay.addEventListener('click', (e) => {
+        if (e.target === obsOverlay) closeObsOverlay(true, true);
+      });
+
+      // ---- AUTOCOMPLETE MATERIAIS ----
+
+      const filterMaterials = (rawQuery) => {
+        const q = normalizeSearchText(rawQuery);
+        if (!q) return availableMateriais.slice(0, 40);
+
+        const scored = [];
+        for (const m of availableMateriais) {
+          const codeNorm = normalizeSearchText(m.codigo);
+          const barcodeNorm = normalizeSearchText(m.codigo_barras);
+          const nameNorm = normalizeSearchText(m.nome);
+          const marcaNorm = normalizeSearchText(m.marca);
+
+          let score = 0;
+          if ((barcodeNorm && barcodeNorm === q) || (codeNorm && codeNorm === q)) {
+            score = 100;
+          } else if (
+            (barcodeNorm && barcodeNorm.startsWith(q)) ||
+            (codeNorm && codeNorm.startsWith(q))
+          ) {
+            score = 80;
+          } else if (nameNorm.startsWith(q)) {
+            score = 65;
+          } else if (
+            nameNorm.includes(q) ||
+            codeNorm.includes(q) ||
+            barcodeNorm.includes(q) ||
+            marcaNorm.includes(q)
+          ) {
+            score = 40;
+          }
+          if (score > 0) scored.push({ m, score });
+        }
+
+        scored.sort((a, b) =>
+          b.score !== a.score ? b.score - a.score : a.m.nome.localeCompare(b.m.nome, 'pt-BR')
+        );
+        return scored.slice(0, 35).map((e) => e.m);
+      };
+
+      const closeAutocomplete = () => {
+        acOpen = false;
+        acDropdown.hidden = true;
+      };
+
+      const renderAutocomplete = () => {
+        const raw = searchInput.value;
+        acResults = filterMaterials(raw);
+        if (acActiveIdx >= acResults.length) acActiveIdx = 0;
+        if (acActiveIdx < 0) acActiveIdx = 0;
+
+        if (acResults.length === 0) {
+          acDropdown.innerHTML = `<div class="saida-ac-empty">Nenhum material encontrado para "${escapeHtml(
+            raw
+          )}".</div>`;
+          acDropdown.hidden = false;
+          acOpen = true;
+          return;
+        }
+
+        acDropdown.innerHTML = acResults
+          .map((m, idx) => {
+            const codes = [
+              m.codigo ? `Cód: ${m.codigo}` : null,
+              m.codigo_barras ? `EAN: ${m.codigo_barras}` : null,
+            ]
+              .filter(Boolean)
+              .join(' • ');
+            return `
+              <button
+                type="button"
+                role="option"
+                class="saida-ac-option ${idx === acActiveIdx ? 'saida-ac-option--active' : ''}"
+                data-ac-idx="${idx}"
+              >
+                <div class="saida-ac-option__main">
+                  <span class="cell-primary name-with-badge">
+                    <span>${escapeHtml(m.nome)}</span>
+                    ${renderMarcaInline(m.marca)}
+                  </span>
+                  ${
+                    codes
+                      ? `<span class="cell-secondary mono saida-ac-option__codes">${escapeHtml(
+                          codes
+                        )}</span>`
+                      : ''
+                  }
+                </div>
+                <span class="mono saida-ac-option__stock">
+                  Saldo: ${escapeHtml(formatNumber(m.quantidade_atual))} ${escapeHtml(
+              m.unidade || 'un'
+            )}
+                </span>
+              </button>
+            `;
+          })
+          .join('');
+
+        acDropdown.hidden = false;
+        acOpen = true;
+
+        acDropdown.querySelectorAll('[data-ac-idx]').forEach((btn) => {
+          btn.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            const mat = acResults[Number(btn.dataset.acIdx)];
+            if (mat) chooseMaterialForQty(mat);
+          });
+        });
+
+        const activeOpt = acDropdown.querySelector('.saida-ac-option--active');
+        if (activeOpt && typeof activeOpt.scrollIntoView === 'function') {
+          activeOpt.scrollIntoView({ block: 'nearest' });
+        }
+      };
+
+      const chooseMaterialForQty = (mat) => {
+        selectedMaterial = mat;
+        searchInput.value = mat.nome;
+        unitLabelEl.textContent = mat.unidade || 'un';
+        closeAutocomplete();
+        setAddbarHint(
+          `Selecionado: ${mat.nome}${mat.marca ? ` (${mat.marca})` : ''} — Saldo atual: ${formatNumber(
+            mat.quantidade_atual
+          )} ${mat.unidade || 'un'}`
+        );
+        if (!qtyInput.value) qtyInput.value = '1';
+        qtyInput.focus();
+        qtyInput.select();
+      };
+
+      const commitCurrentItem = () => {
+        if (!selectedMaterial) {
+          const matches = filterMaterials(searchInput.value);
+          if (searchInput.value.trim() && matches.length > 0) {
+            selectedMaterial = matches[0];
+          }
+        }
+        if (!selectedMaterial) {
+          setAddbarHint('Selecione um material antes de adicionar.', true);
+          focusItemSearch(false);
+          return;
+        }
+
+        const qty = Number(qtyInput.value);
+        if (!Number.isFinite(qty) || qty <= 0) {
+          setAddbarHint('Informe uma quantidade válida maior que zero.', true);
+          qtyInput.focus();
+          qtyInput.select();
+          return;
+        }
+
+        itemSeq += 1;
+        const newUid = String(itemSeq);
+        itemsState.push({
+          uid: newUid,
+          material_id: selectedMaterial.id,
+          quantidade: Number(qty.toFixed(2)),
+        });
+
+        activeItemUid = newUid;
+        selectedMaterial = null;
+        searchInput.value = '';
+        qtyInput.value = '';
+        unitLabelEl.textContent = 'un';
+        closeAutocomplete();
+        setAddbarHint('');
+        feedback.className = 'form-feedback saida-pdv-feedback';
         feedback.textContent = '';
 
-        const material_id = modal.querySelector('#mov-material').value;
-        const quantidade = Number(modal.querySelector('#mov-quantidade').value);
-        const data_movimentacao = modal.querySelector('#mov-data').value;
-        const observacao = modal.querySelector('#mov-obs').value;
-        const fornecedor = modal.querySelector('#mov-fornecedor').value;
+        renderItemsAndInspector();
+        focusItemSearch(false);
+      };
 
-        submit.disabled = true;
-        submit.textContent =
+      searchInput.addEventListener('input', () => {
+        selectedMaterial = null;
+        unitLabelEl.textContent = 'un';
+        setAddbarHint('');
+        acActiveIdx = 0;
+        if (searchInput.value.trim().length > 0) {
+          renderAutocomplete();
+        } else {
+          closeAutocomplete();
+        }
+      });
+      searchInput.addEventListener('focus', () => {
+        if (!selectedMaterial && searchInput.value.trim().length > 0) {
+          renderAutocomplete();
+        }
+      });
+      searchInput.addEventListener('blur', () => {
+        setTimeout(() => closeAutocomplete(), 120);
+      });
+      searchInput.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          if (!acOpen) {
+            acActiveIdx = 0;
+            renderAutocomplete();
+          } else if (acResults.length > 0) {
+            acActiveIdx = (acActiveIdx + 1) % acResults.length;
+            renderAutocomplete();
+          }
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (acOpen && acResults.length > 0) {
+            acActiveIdx = (acActiveIdx - 1 + acResults.length) % acResults.length;
+            renderAutocomplete();
+          }
+        } else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          if (selectedMaterial && searchInput.value.trim() === selectedMaterial.nome) {
+            if (!qtyInput.value) qtyInput.value = '1';
+            qtyInput.focus();
+            qtyInput.select();
+            return;
+          }
+          const raw = searchInput.value.trim();
+          if (!raw) {
+            acActiveIdx = 0;
+            renderAutocomplete();
+            return;
+          }
+          const matches = acOpen ? acResults : filterMaterials(raw);
+          const chosen = matches[acActiveIdx] || matches[0];
+          if (chosen) {
+            chooseMaterialForQty(chosen);
+          } else {
+            setAddbarHint(`Nenhum material encontrado para "${raw}".`, true);
+          }
+        }
+      });
+
+      qtyInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          commitCurrentItem();
+        }
+      });
+      confirmItemBtn.addEventListener('click', () => commitCurrentItem());
+
+      // ---- INSPECTOR & LISTA LIMPA ----
+
+      const renderInspector = () => {
+        const activeItem = itemsState.find((i) => i.uid === activeItemUid) || null;
+        if (!activeItem) {
+          inspEyebrow.textContent = 'Nenhum item selecionado';
+          inspTitle.textContent = 'Adicione um item acima';
+          inspCat.style.display = 'none';
+          inspSaldo.style.display = 'none';
+          inspMeta.style.display = 'none';
+          inspPhotoStage.innerHTML = `
+            <div class="material-inspector__photo-empty">
+              <span class="material-inspector__photo-icon">${ICONS.estoque}</span>
+              <strong>Nenhum material selecionado</strong>
+              <span>Adicione um item na barra acima para ver a foto e o novo saldo em estoque.</span>
+            </div>
+          `;
+          return;
+        }
+
+        const itemIdx = itemsState.indexOf(activeItem);
+        const mat = materialById.get(activeItem.material_id) || null;
+        inspEyebrow.textContent = `Item #${itemIdx + 1} da Entrada`;
+        if (mat) {
+          inspTitle.innerHTML = `<span class="name-with-badge"><span>${escapeHtml(
+            mat.nome
+          )}</span>${renderMarcaInline(mat.marca)}</span>`;
+          inspCat.textContent = mat.categoria || 'Geral';
+          inspCat.style.display = 'inline-flex';
+
+          const atual = Number(mat.quantidade_atual) || 0;
+          const totalEntradaMat = getAddedQtyForMat(mat.id);
+          const novoSaldo = Number((atual + totalEntradaMat).toFixed(2));
+          const unit = mat.unidade || 'un';
+          inspSaldo.innerHTML = `
+            <span class="cell-secondary">Saldo: <strong class="mono">${escapeHtml(
+              formatNumber(atual)
+            )} ${escapeHtml(unit)}</strong></span>
+            <span class="entrada-saldo-card__delta mono">+${escapeHtml(
+              formatNumber(totalEntradaMat)
+            )} → ${escapeHtml(formatNumber(novoSaldo))} ${escapeHtml(unit)}</span>
+          `;
+          inspSaldo.style.display = 'flex';
+
+          const chips = [
+            mat.codigo ? `Código: ${mat.codigo}` : null,
+            mat.codigo_barras ? `EAN: ${mat.codigo_barras}` : null,
+            mat.localizacao ? `Local: ${mat.localizacao}` : null,
+          ].filter(Boolean);
+          inspMeta.innerHTML = chips
+            .map((c) => `<span class="material-inspector__chip">${escapeHtml(c)}</span>`)
+            .join('');
+          inspMeta.style.display = chips.length > 0 ? 'flex' : 'none';
+
+          if (mat.foto_url) {
+            inspPhotoStage.innerHTML = `
+              <a href="${escapeHtml(mat.foto_url)}" target="_blank" rel="noopener" class="material-inspector__photo-link">
+                <img src="${escapeHtml(mat.foto_url)}" alt="Foto do material" class="material-inspector__photo-img" />
+              </a>
+            `;
+          } else {
+            inspPhotoStage.innerHTML = `
+              <div class="material-inspector__photo-empty">
+                <span class="material-inspector__photo-icon">${ICONS.camera}</span>
+                <strong>Sem foto no catálogo</strong>
+                <span>Você pode cadastrar uma foto fixa editando este material em Estoque.</span>
+              </div>
+            `;
+          }
+        }
+      };
+
+      const renderItemsAndInspector = () => {
+        const total = itemsState.length;
+        countEl.textContent = total === 1 ? '1 item' : `${total} itens`;
+        if (!submitBtn.dataset.submitting) {
+          submitLabelEl.textContent =
+            total === 0 ? 'Finalizar Entrada' : `Finalizar Entrada (${total})`;
+        }
+
+        if (total === 0) {
+          activeItemUid = null;
+          listEl.innerHTML = `
+            <div class="saida-clean-empty">
+              <p>Nenhum item adicionado ainda.</p>
+              <span>Digite o nome, código interno ou código de barras acima e pressione <strong>Enter</strong>.</span>
+            </div>
+          `;
+          renderInspector();
+          return;
+        }
+
+        if (!itemsState.some((i) => i.uid === activeItemUid)) {
+          activeItemUid = itemsState[itemsState.length - 1].uid;
+        }
+
+        listEl.innerHTML = itemsState
+          .map((item, idx) => {
+            const mat = materialById.get(item.material_id) || {};
+            const isActive = item.uid === activeItemUid;
+            const isEditingQty = item.uid === editingQtyUid;
+            const unit = mat.unidade || 'un';
+            return `
+              <div
+                class="saida-clean-row ${isActive ? 'saida-clean-row--active' : ''}"
+                data-item-uid="${escapeHtml(item.uid)}"
+              >
+                <div class="saida-clean-row__name">
+                  <span class="saida-clean-row__num mono">${idx + 1}</span>
+                  <span class="cell-primary name-with-badge">
+                    <span>${escapeHtml(mat.nome || 'Material removido')}</span>
+                    ${renderMarcaInline(mat.marca)}
+                  </span>
+                </div>
+
+                <div class="saida-clean-row__right">
+                  ${
+                    isEditingQty
+                      ? `
+                    <input
+                      type="number"
+                      class="input mono saida-clean-row__qty-edit"
+                      data-qty-edit-uid="${escapeHtml(item.uid)}"
+                      step="any"
+                      min="0.01"
+                      value="${escapeHtml(String(item.quantidade))}"
+                      data-custom-enter="1"
+                    />
+                  `
+                      : `
+                    <button
+                      type="button"
+                      class="saida-clean-row__qty saida-clean-row__qty--in mono"
+                      data-start-qty-edit="${escapeHtml(item.uid)}"
+                      title="Clique para alterar a quantidade"
+                    >
+                      +${escapeHtml(formatNumber(item.quantidade))} ${escapeHtml(unit)}
+                    </button>
+                  `
+                  }
+                  <button
+                    type="button"
+                    class="icon-btn icon-btn--danger saida-clean-row__remove"
+                    data-remove-uid="${escapeHtml(item.uid)}"
+                    title="Remover item"
+                    aria-label="Remover item"
+                  >
+                    ${ICONS.close}
+                  </button>
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+
+        listEl.querySelectorAll('.saida-clean-row').forEach((row) => {
+          row.addEventListener('click', (e) => {
+            if (e.target.closest('[data-remove-uid]') || e.target.closest('[data-qty-edit-uid]')) {
+              return;
+            }
+            activeItemUid = row.dataset.itemUid;
+            renderItemsAndInspector();
+          });
+        });
+
+        listEl.querySelectorAll('[data-start-qty-edit]').forEach((btn) => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const uid = btn.dataset.startQtyEdit;
+            activeItemUid = uid;
+            editingQtyUid = uid;
+            renderItemsAndInspector();
+            const editInput = listEl.querySelector(`[data-qty-edit-uid="${uid}"]`);
+            if (editInput) {
+              editInput.focus();
+              editInput.select();
+            }
+          });
+        });
+
+        listEl.querySelectorAll('[data-qty-edit-uid]').forEach((input) => {
+          const commitInlineQty = () => {
+            const uid = input.dataset.qtyEditUid;
+            const item = itemsState.find((i) => i.uid === uid);
+            const nextVal = Number(input.value);
+            if (item && Number.isFinite(nextVal) && nextVal > 0) {
+              item.quantidade = Number(nextVal.toFixed(2));
+            }
+            editingQtyUid = null;
+            renderItemsAndInspector();
+          };
+          input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              commitInlineQty();
+              focusItemSearch(false);
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              editingQtyUid = null;
+              renderItemsAndInspector();
+              focusItemSearch(false);
+            }
+          });
+          input.addEventListener('blur', commitInlineQty);
+        });
+
+        listEl.querySelectorAll('[data-remove-uid]').forEach((btn) => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const uid = btn.dataset.removeUid;
+            const idx = itemsState.findIndex((i) => i.uid === uid);
+            if (idx === -1) return;
+            itemsState.splice(idx, 1);
+            if (editingQtyUid === uid) editingQtyUid = null;
+            if (activeItemUid === uid) {
+              activeItemUid = itemsState[idx]
+                ? itemsState[idx].uid
+                : itemsState[idx - 1]
+                ? itemsState[idx - 1].uid
+                : null;
+            }
+            renderItemsAndInspector();
+          });
+        });
+
+        renderInspector();
+      };
+
+      // ---- FINALIZAR ENTRADA ----
+
+      const handleSubmitEntrada = async () => {
+        if (submitBtn.dataset.submitting) return;
+        feedback.className = 'form-feedback saida-pdv-feedback';
+        feedback.textContent = '';
+
+        if (selectedMaterial && Number(qtyInput.value) > 0) {
+          const prevLen = itemsState.length;
+          commitCurrentItem();
+          if (itemsState.length === prevLen) return;
+        }
+
+        if (itemsState.length === 0) {
+          feedback.className = 'form-feedback form-feedback--error saida-pdv-feedback';
+          feedback.textContent = 'Adicione pelo menos um material antes de finalizar a entrada.';
+          focusItemSearch(false);
+          return;
+        }
+
+        const rawDate = dataInput ? dataInput.value : defaultDateValue;
+        const data_movimentacao =
+          rawDate === defaultDateValue ? new Date().toISOString() : rawDate;
+
+        submitBtn.disabled = true;
+        submitBtn.dataset.submitting = '1';
+        submitLabelEl.textContent =
           selectedFiles.length > 0
-            ? `Enviando ${selectedFiles.length} ${
-                selectedFiles.length === 1 ? 'foto' : 'fotos'
-              }...`
+            ? `Enviando ${selectedFiles.length} ${selectedFiles.length === 1 ? 'foto' : 'fotos'}...`
             : 'Salvando...';
 
         try {
           const fotosUrls =
             selectedFiles.length > 0
               ? await uploadMultiplasFotos(
-                  material_id,
+                  itemsState[0].material_id,
                   selectedFiles.map((s) => s.file),
                   'mat-entrada'
                 )
               : [];
 
-          await registrarMovimentacao({
-            tipo: 'entrada',
-            material_id,
-            quantidade,
-            fornecedor,
-            observacao,
-            data_movimentacao,
-            fotos_urls: fotosUrls,
-          });
-          selectedFiles.forEach((s) => URL.revokeObjectURL(s.previewUrl));
+          submitLabelEl.textContent = 'Salvando...';
+
+          for (const item of itemsState) {
+            await registrarMovimentacao({
+              tipo: 'entrada',
+              material_id: item.material_id,
+              quantidade: item.quantidade,
+              fornecedor: entradaFornecedor || null,
+              observacao: entradaObservacao || null,
+              data_movimentacao,
+              fotos_urls: fotosUrls,
+            });
+          }
+
+          revokeAllFiles();
           closeModal();
-          showToast('Entrada registrada e estoque atualizado!', 'success');
+          showToast(
+            itemsState.length === 1
+              ? 'Entrada registrada e estoque atualizado!'
+              : `Entrada (${itemsState.length} itens) registrada e estoque atualizado!`,
+            'success'
+          );
           await refreshDataAndRender(true);
         } catch (err) {
-          feedback.className = 'form-feedback form-feedback--error';
+          feedback.className = 'form-feedback form-feedback--error saida-pdv-feedback';
           feedback.textContent = err.message || 'Erro ao registrar entrada.';
-          submit.disabled = false;
-          submit.textContent = 'Confirmar Entrada';
+          submitBtn.disabled = false;
+          delete submitBtn.dataset.submitting;
+          renderItemsAndInspector();
         }
+      };
+
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        handleSubmitEntrada();
       });
+
+      voltarBtn.addEventListener('click', () => {
+        revokeAllFiles();
+        closeModal();
+      });
+
+      // ---- ATALHOS DE TECLADO ----
+
+      const handleEntradaKeydown = (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          setConfigMenuOpen(false);
+          if (!obsOverlay.hidden) closeObsOverlay(true, false);
+          if (!fornOverlay.hidden) closeFornOverlay(true, false);
+          focusItemSearch(true);
+          return;
+        }
+
+        if (e.ctrlKey || e.altKey || e.metaKey) return;
+
+        if (e.key === 'F5') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (fornOverlay.hidden) openFornOverlay();
+          else closeFornOverlay(true, true);
+          return;
+        }
+
+        if (e.key === 'F4') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (obsOverlay.hidden) openObsOverlay();
+          else closeObsOverlay(true, true);
+          return;
+        }
+
+        if (e.key === 'F2') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          setConfigMenuOpen(false);
+          if (!obsOverlay.hidden) closeObsOverlay(true, false);
+          if (!fornOverlay.hidden) closeFornOverlay(true, false);
+          handleSubmitEntrada();
+          return;
+        }
+
+        if (e.key === 'Escape') {
+          if (!configMenu.hidden) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            setConfigMenuOpen(false);
+            return;
+          }
+          if (!fornOverlay.hidden) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            closeFornOverlay(true, true);
+            return;
+          }
+          if (!obsOverlay.hidden) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            closeObsOverlay(true, true);
+            return;
+          }
+          if (acOpen) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            closeAutocomplete();
+            return;
+          }
+        }
+      };
+
+      document.addEventListener('keydown', handleEntradaKeydown, true);
+
+      renderTopNavState();
+      renderThumbs();
+      renderItemsAndInspector();
+
+      let initialFocusTimer = null;
+      if (preselectedMaterialId && materialById.has(preselectedMaterialId)) {
+        chooseMaterialForQty(materialById.get(preselectedMaterialId));
+      } else {
+        focusItemSearch(false);
+        initialFocusTimer = setTimeout(() => {
+          if (
+            document.body.contains(searchInput) &&
+            fornOverlay.hidden &&
+            obsOverlay.hidden &&
+            document.activeElement !== searchInput &&
+            !modal.contains(document.activeElement)
+          ) {
+            searchInput.focus();
+          }
+        }, 80);
+      }
+
+      return () => {
+        if (initialFocusTimer) clearTimeout(initialFocusTimer);
+        document.removeEventListener('keydown', handleEntradaKeydown, true);
+        revokeAllFiles();
+      };
     },
   });
 }
@@ -2849,14 +3829,6 @@ function openEditNotaSaida(nota) {
     preselectedMaterialId: '',
     existingNota: nota,
   });
-}
-
-function normalizeSearchText(value) {
-  return String(value || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .trim();
 }
 
 function openSaidaFormModal({
