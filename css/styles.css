@@ -4184,6 +4184,110 @@ code {
   color: var(--text-secondary);
 }
 
+.saida-suboverlay--center {
+  align-items: center;
+  padding: 20px;
+}
+
+.saida-destino-options {
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.saida-destino-btn {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background var(--transition-fast), transform var(--transition-fast);
+}
+
+.saida-destino-btn:hover:not(:disabled),
+.saida-destino-btn--active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.saida-destino-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.saida-destino-btn__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-md);
+  flex-shrink: 0;
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+}
+
+.saida-destino-btn__icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.saida-destino-btn--warning .saida-destino-btn__icon {
+  background: var(--warning-soft, rgba(245, 158, 11, 0.14));
+  color: var(--warning, #d97706);
+}
+
+.saida-destino-btn--ok .saida-destino-btn__icon {
+  background: var(--success-soft, rgba(16, 185, 129, 0.14));
+  color: var(--success, #059669);
+}
+
+.saida-destino-btn--info .saida-destino-btn__icon {
+  background: var(--accent-soft);
+  color: var(--accent-text, var(--accent));
+}
+
+.saida-destino-btn__content {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.saida-destino-btn__content strong {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.saida-destino-btn__content span {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.saida-destino-feedback {
+  margin: 0 18px 10px;
+}
+
+.saida-destino-feedback:empty {
+  display: none;
+}
+
+.saida-destino-status {
+  margin-right: auto;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
 @media (max-width: 960px) {
   .nota-split-layout,
   .catalog-form-grid {

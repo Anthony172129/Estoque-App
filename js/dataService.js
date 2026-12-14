@@ -1447,11 +1447,64 @@ export async function listNotasSaida() {
   };
 }
 
+function buildDestinoFlags(destino) {
+  const nowIso = new Date().toISOString();
+  if (destino === 'continuo') {
+    return {
+      assinada: true,
+      assinada_em: nowIso,
+      continua: true,
+      continua_em: nowIso,
+    };
+  }
+  if (destino === 'assinadas') {
+    return {
+      assinada: true,
+      assinada_em: nowIso,
+      continua: false,
+      continua_em: null,
+    };
+  }
+  return {
+    assinada: false,
+    assinada_em: null,
+    continua: false,
+    continua_em: null,
+  };
+}
+
+async function applyDestinoNotaSupabase(saidaId, destino) {
+  if (!saidaId || !destino) return;
+  const flags = buildDestinoFlags(destino);
+  const { error } = await supabaseClient
+    .from('saidas')
+    .update(flags)
+    .eq('id', saidaId);
+
+  if (!error) return;
+  const msg = String(error.message || '').toLowerCase();
+  // Fallback se a coluna continua ainda não existir
+  if (msg.includes('continua') && !msg.includes('assinada')) {
+    const { error: err2 } = await supabaseClient
+      .from('saidas')
+      .update({ assinada: flags.assinada, assinada_em: flags.assinada_em })
+      .eq('id', saidaId);
+    if (err2 && !String(err2.message || '').toLowerCase().includes('assinada')) {
+      throw new Error(translateSupabaseError(err2));
+    }
+    return;
+  }
+  if (!msg.includes('assinada') && !msg.includes('continua')) {
+    throw new Error(translateSupabaseError(error));
+  }
+}
+
 export async function criarNotaSaida({
   funcionario_id,
   itens,
   observacao = null,
   data_saida = null,
+  destino = 'nao_assinadas',
 }) {
   if (!funcionario_id) {
     throw new Error('Selecione o colaborador responsável pela saída.');
@@ -1493,17 +1546,15 @@ export async function criarNotaSaida({
 
     const numero = db.nextNotaNumero || (db.saidas ? db.saidas.length + 1 : 1);
     db.nextNotaNumero = numero + 1;
+    const destinoFlags = buildDestinoFlags(destino);
 
     const nota = {
       id: generateId(),
       numero,
       funcionario_id,
       observacao: cleanObs,
-      assinada: false,
-      assinada_em: null,
+      ...destinoFlags,
       foto_assinatura_url: null,
-      continua: false,
-      continua_em: null,
       devolucao_registrada_em: null,
       devolucao_observacao: null,
       registrado_por: user ? user.id : null,
@@ -1532,7 +1583,12 @@ export async function criarNotaSaida({
     p_data_saida: isoDate,
   });
 
-  if (!error) return data;
+  if (!error) {
+    if (data && destino && destino !== 'nao_assinadas') {
+      await applyDestinoNotaSupabase(data, destino);
+    }
+    return data;
+  }
 
   if (!isMissingNotasSchemaError(error)) {
     throw new Error(translateSupabaseError(error));
@@ -1572,7 +1628,7 @@ export async function criarNotaSaida({
 
 export async function atualizarNotaSaida(
   saidaId,
-  { funcionario_id, itens, observacao = null, data_saida = null }
+  { funcionario_id, itens, observacao = null, data_saida = null, destino = null }
 ) {
   if (!funcionario_id) {
     throw new Error('Selecione o colaborador responsável pela saída.');
@@ -1636,6 +1692,9 @@ export async function atualizarNotaSaida(
     nota.data_saida = isoDate;
     nota.devolucao_registrada_em = null;
     nota.devolucao_observacao = null;
+    if (destino) {
+      Object.assign(nota, buildDestinoFlags(destino));
+    }
     nota.itens = normalizedItems.map((item, ordem) => ({
       id: generateId(),
       material_id: item.material_id,
@@ -1665,6 +1724,10 @@ export async function atualizarNotaSaida(
       );
     }
     throw new Error(translateSupabaseError(error));
+  }
+
+  if (destino) {
+    await applyDestinoNotaSupabase(saidaId, destino);
   }
   return data;
 }

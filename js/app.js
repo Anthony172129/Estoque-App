@@ -3188,6 +3188,57 @@ function openSaidaFormModal({
             </div>
           </div>
         </div>
+
+        <!-- SUB-OVERLAY: DESTINO DA NOTA AO FINALIZAR (NÃO ASSINADAS / ASSINADAS / CONTÍNUAS) -->
+        <div class="saida-suboverlay saida-suboverlay--center" id="saida-destino-overlay" hidden>
+          <div class="saida-suboverlay__card saida-suboverlay__card--sm" role="dialog" aria-modal="true" aria-label="Escolher destino da nota">
+            <div class="saida-suboverlay__head">
+              <div>
+                <h3 class="saida-suboverlay__title">Para onde enviar esta nota?</h3>
+                <p class="saida-suboverlay__sub" id="saida-destino-summary">Selecione o tipo da nota para concluir</p>
+              </div>
+              <button type="button" class="icon-btn" id="saida-destino-close" aria-label="Voltar para a nota">
+                ${ICONS.close}
+              </button>
+            </div>
+
+            <div class="saida-destino-options" id="saida-destino-options" role="listbox">
+              <button type="button" class="saida-destino-btn saida-destino-btn--warning" data-destino="nao_assinadas" role="option">
+                <span class="saida-destino-btn__icon">${ICONS.receipt}</span>
+                <span class="saida-destino-btn__content">
+                  <strong>Não assinadas</strong>
+                  <span>Pedido em aberto aguardando assinatura</span>
+                </span>
+                <kbd class="kbd-hint hide-sm">1</kbd>
+              </button>
+
+              <button type="button" class="saida-destino-btn saida-destino-btn--ok" data-destino="assinadas" role="option">
+                <span class="saida-destino-btn__icon">${ICONS.checkCircle}</span>
+                <span class="saida-destino-btn__content">
+                  <strong>Assinadas</strong>
+                  <span>Nota já assinada e concluída</span>
+                </span>
+                <kbd class="kbd-hint hide-sm">2</kbd>
+              </button>
+
+              <button type="button" class="saida-destino-btn saida-destino-btn--info" data-destino="continuo" role="option">
+                <span class="saida-destino-btn__icon">${ICONS.repeat}</span>
+                <span class="saida-destino-btn__content">
+                  <strong>Contínuas</strong>
+                  <span>Ferramentas/materiais por tempo indeterminado</span>
+                </span>
+                <kbd class="kbd-hint hide-sm">3</kbd>
+              </button>
+            </div>
+
+            <div id="saida-destino-feedback" class="form-feedback saida-destino-feedback"></div>
+
+            <div class="saida-suboverlay__foot">
+              <span class="saida-destino-status" id="saida-destino-status"></span>
+              <button type="button" class="btn btn--secondary btn--sm" id="saida-destino-cancel">Voltar</button>
+            </div>
+          </div>
+        </div>
       </form>
     `,
     onMount(modal) {
@@ -3228,6 +3279,15 @@ function openSaidaFormModal({
       const obsInput = modal.querySelector('#saida-obs-input');
       const obsClearBtn = modal.querySelector('#saida-obs-clear');
       const obsSaveBtn = modal.querySelector('#saida-obs-save');
+
+      const destinoOverlay = modal.querySelector('#saida-destino-overlay');
+      const destinoCloseBtn = modal.querySelector('#saida-destino-close');
+      const destinoCancelBtn = modal.querySelector('#saida-destino-cancel');
+      const destinoSummaryEl = modal.querySelector('#saida-destino-summary');
+      const destinoOptionsEl = modal.querySelector('#saida-destino-options');
+      const destinoFeedback = modal.querySelector('#saida-destino-feedback');
+      const destinoStatusEl = modal.querySelector('#saida-destino-status');
+      const destinoButtons = Array.from(destinoOptionsEl.querySelectorAll('[data-destino]'));
 
       const inspEyebrow = modal.querySelector('#insp-item-eyebrow');
       const inspTitle = modal.querySelector('#insp-item-title');
@@ -4123,10 +4183,48 @@ function openSaidaFormModal({
         }
       });
 
-      // ---- FINALIZAR / SUBMIT ----
+      // ---- FINALIZAR / ESCOLHER DESTINO DA NOTA ----
 
-      const handleSubmitSaida = async () => {
+      const DESTINO_ORDER = ['nao_assinadas', 'assinadas', 'continuo'];
+      const DESTINO_LABELS = {
+        nao_assinadas: 'Notas não Assinadas',
+        assinadas: 'Notas Assinadas',
+        continuo: 'Contínuo',
+      };
+      let destinoActiveIdx =
+        isEdit && existingNota.assinada
+          ? existingNota.continua
+            ? 2
+            : 1
+          : 0;
+
+      const renderDestinoHighlight = () => {
+        destinoButtons.forEach((btn, idx) => {
+          const isActive = idx === destinoActiveIdx;
+          btn.classList.toggle('saida-destino-btn--active', isActive);
+          btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+        });
+      };
+
+      const setDestinoSubmittingState = (submitting, statusText = '') => {
+        destinoButtons.forEach((btn) => {
+          btn.disabled = submitting;
+        });
+        destinoCloseBtn.disabled = submitting;
+        destinoCancelBtn.disabled = submitting;
+        destinoStatusEl.textContent = statusText;
+      };
+
+      const closeDestinoOverlay = (returnFocus = true) => {
         if (submitBtn.dataset.submitting) return;
+        destinoOverlay.hidden = true;
+        destinoFeedback.className = 'form-feedback saida-destino-feedback';
+        destinoFeedback.textContent = '';
+        destinoStatusEl.textContent = '';
+        if (returnFocus) focusItemSearch(false);
+      };
+
+      const validateBeforeFinalize = () => {
         feedback.className = 'form-feedback saida-pdv-feedback';
         feedback.textContent = '';
 
@@ -4134,30 +4232,22 @@ function openSaidaFormModal({
         if (selectedMaterial && qtyInput && Number(qtyInput.value) > 0) {
           const prevLen = itemsState.length;
           commitCurrentItem();
-          if (itemsState.length === prevLen) return;
+          if (itemsState.length === prevLen) return false;
         }
 
         if (itemsState.length === 0) {
           feedback.className = 'form-feedback form-feedback--error saida-pdv-feedback';
           feedback.textContent = 'Adicione pelo menos um item na nota antes de finalizar.';
           focusItemSearch(false);
-          return;
+          return false;
         }
 
         if (!selectedFuncionarioId) {
           feedback.className = 'form-feedback form-feedback--error saida-pdv-feedback';
           feedback.textContent = 'Selecione o colaborador responsável pela retirada (F5).';
           openColabOverlay();
-          return;
+          return false;
         }
-
-        const rawDataSaida = dataInput ? dataInput.value : initialDateValue;
-        const data_saida =
-          rawDataSaida === initialDateValue
-            ? isEdit
-              ? existingNota.data_saida
-              : new Date().toISOString()
-            : rawDataSaida;
 
         const totals = new Map();
         for (let i = 0; i < itemsState.length; i += 1) {
@@ -4165,7 +4255,7 @@ function openSaidaFormModal({
           if (!item.material_id || !Number.isFinite(item.quantidade) || item.quantidade <= 0) {
             feedback.className = 'form-feedback form-feedback--error saida-pdv-feedback';
             feedback.textContent = `Verifique a quantidade do item #${i + 1}.`;
-            return;
+            return false;
           }
           totals.set(item.material_id, (totals.get(item.material_id) || 0) + item.quantidade);
         }
@@ -4178,16 +4268,55 @@ function openSaidaFormModal({
             feedback.textContent = `Estoque insuficiente para "${mat.nome}". Solicitado: ${formatNumber(
               totalQty
             )} ${mat.unidade}, máximo disponível: ${formatNumber(maxAvail)} ${mat.unidade}.`;
-            return;
+            return false;
           }
         }
+
+        return true;
+      };
+
+      const openDestinoOverlay = () => {
+        if (submitBtn.dataset.submitting) return;
+        if (!validateBeforeFinalize()) return;
+
+        setConfigMenuOpen(false);
+        if (!obsOverlay.hidden) closeObsOverlay(true, false);
+        if (!colabOverlay.hidden) closeColabOverlay(false);
+
+        const func = funcById.get(selectedFuncionarioId);
+        const qtdLabel = itemsState.length === 1 ? '1 item' : `${itemsState.length} itens`;
+        destinoSummaryEl.textContent = `${(func && func.nome) || 'Colaborador'} • ${qtdLabel}`;
+        destinoFeedback.className = 'form-feedback saida-destino-feedback';
+        destinoFeedback.textContent = '';
+        setDestinoSubmittingState(false, '');
+
+        destinoOverlay.hidden = false;
+        renderDestinoHighlight();
+        requestAnimationFrame(() => {
+          const activeBtn = destinoButtons[destinoActiveIdx] || destinoButtons[0];
+          if (activeBtn) activeBtn.focus();
+        });
+      };
+
+      const persistSaidaWithDestino = async (destino) => {
+        if (submitBtn.dataset.submitting) return;
+        destinoFeedback.className = 'form-feedback saida-destino-feedback';
+        destinoFeedback.textContent = '';
+
+        const rawDataSaida = dataInput ? dataInput.value : initialDateValue;
+        const data_saida =
+          rawDataSaida === initialDateValue
+            ? isEdit
+              ? existingNota.data_saida
+              : new Date().toISOString()
+            : rawDataSaida;
 
         submitBtn.disabled = true;
         submitBtn.dataset.submitting = '1';
         const hasPendingPhotos = itemsState.some((i) => Boolean(i.pendingFile));
-        if (submitLabelEl) {
-          submitLabelEl.textContent = hasPendingPhotos ? 'Enviando fotos...' : 'Salvando...';
-        }
+        const statusMsg = hasPendingPhotos ? 'Enviando fotos...' : 'Salvando nota...';
+        if (submitLabelEl) submitLabelEl.textContent = statusMsg;
+        setDestinoSubmittingState(true, statusMsg);
 
         try {
           const itens = [];
@@ -4213,6 +4342,9 @@ function openSaidaFormModal({
           }
 
           if (submitLabelEl) submitLabelEl.textContent = 'Salvando...';
+          setDestinoSubmittingState(true, 'Salvando nota...');
+
+          const destLabel = DESTINO_LABELS[destino] || 'Notas não Assinadas';
 
           if (isEdit) {
             await atualizarNotaSaida(existingNota.id, {
@@ -4220,11 +4352,12 @@ function openSaidaFormModal({
               itens,
               observacao: notaObservacao || null,
               data_saida,
+              destino,
             });
             revokeAllPreviews();
             closeModal();
             showToast(
-              `Nota ${formatNotaNumero(existingNota.numero)} atualizada e estoque recalculado!`,
+              `Nota ${formatNotaNumero(existingNota.numero)} salva em ${destLabel}!`,
               'success'
             );
           } else {
@@ -4233,29 +4366,49 @@ function openSaidaFormModal({
               itens,
               observacao: notaObservacao || null,
               data_saida,
+              destino,
             });
             revokeAllPreviews();
             closeModal();
             showToast(
               itens.length === 1
-                ? 'Nota de saída registrada e estoque atualizado!'
-                : `Nota de saída (${itens.length} itens) registrada e estoque atualizado!`,
+                ? `Nota registrada e enviada para ${destLabel}!`
+                : `Nota (${itens.length} itens) registrada e enviada para ${destLabel}!`,
               'success'
             );
           }
           await refreshDataAndRender(true);
         } catch (err) {
-          feedback.className = 'form-feedback form-feedback--error saida-pdv-feedback';
-          feedback.textContent = err.message || 'Erro ao salvar nota de saída.';
+          destinoFeedback.className = 'form-feedback form-feedback--error saida-destino-feedback';
+          destinoFeedback.textContent = err.message || 'Erro ao salvar nota de saída.';
           submitBtn.disabled = false;
           delete submitBtn.dataset.submitting;
+          setDestinoSubmittingState(false, '');
           renderItemsAndInspector();
         }
       };
 
+      destinoButtons.forEach((btn, idx) => {
+        btn.addEventListener('mouseenter', () => {
+          destinoActiveIdx = idx;
+          renderDestinoHighlight();
+        });
+        btn.addEventListener('click', () => {
+          destinoActiveIdx = idx;
+          renderDestinoHighlight();
+          persistSaidaWithDestino(btn.dataset.destino);
+        });
+      });
+
+      destinoCloseBtn.addEventListener('click', () => closeDestinoOverlay(true));
+      destinoCancelBtn.addEventListener('click', () => closeDestinoOverlay(true));
+      destinoOverlay.addEventListener('click', (e) => {
+        if (e.target === destinoOverlay) closeDestinoOverlay(true);
+      });
+
       form.addEventListener('submit', (e) => {
         e.preventDefault();
-        handleSubmitSaida();
+        openDestinoOverlay();
       });
 
       voltarBtn.addEventListener('click', () => {
@@ -4266,6 +4419,58 @@ function openSaidaFormModal({
       // ---- ATALHOS DE TECLADO EXCLUSIVOS DA TELA DE SAÍDA ----
 
       const handleSaidaKeydown = (e) => {
+        // Quando o seletor de destino da nota está aberto, navega e confirma direto pelo teclado
+        if (!destinoOverlay.hidden) {
+          if (submitBtn.dataset.submitting) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            return;
+          }
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            closeDestinoOverlay(true);
+            return;
+          }
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            destinoActiveIdx = (destinoActiveIdx + 1) % DESTINO_ORDER.length;
+            renderDestinoHighlight();
+            destinoButtons[destinoActiveIdx].focus();
+            return;
+          }
+          if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            destinoActiveIdx =
+              (destinoActiveIdx - 1 + DESTINO_ORDER.length) % DESTINO_ORDER.length;
+            renderDestinoHighlight();
+            destinoButtons[destinoActiveIdx].focus();
+            return;
+          }
+          if (e.key === '1' || e.key === '2' || e.key === '3') {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            const pickIdx = Number(e.key) - 1;
+            destinoActiveIdx = pickIdx;
+            renderDestinoHighlight();
+            persistSaidaWithDestino(DESTINO_ORDER[pickIdx]);
+            return;
+          }
+          if (e.key === 'Enter' || e.key === 'F2') {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            persistSaidaWithDestino(DESTINO_ORDER[destinoActiveIdx] || 'nao_assinadas');
+            return;
+          }
+          if (e.key === 'F4' || e.key === 'F5') {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            return;
+          }
+        }
+
         // Ctrl + Enter (ou Cmd + Enter): foca a box "Adicionar item"
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
           e.preventDefault();
@@ -4303,14 +4508,14 @@ function openSaidaFormModal({
           return;
         }
 
-        // F2: finaliza a nota de saída
+        // F2: abre o seletor de destino para finalizar a nota de saída
         if (e.key === 'F2') {
           e.preventDefault();
           e.stopImmediatePropagation();
           setConfigMenuOpen(false);
           if (!obsOverlay.hidden) closeObsOverlay(true, false);
           if (!colabOverlay.hidden) closeColabOverlay(false);
-          handleSubmitSaida();
+          openDestinoOverlay();
           return;
         }
 
@@ -4361,6 +4566,7 @@ function openSaidaFormModal({
             document.body.contains(searchInput) &&
             colabOverlay.hidden &&
             obsOverlay.hidden &&
+            destinoOverlay.hidden &&
             document.activeElement !== searchInput &&
             !modal.contains(document.activeElement)
           ) {
