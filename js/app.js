@@ -56,6 +56,7 @@ import {
   updateCatalogFoto,
   atualizarAssinaturaNota,
   listEpiBundle,
+  listMaterialHistory,
 } from './dataService.js';
 import { renderEpiView, handleEpiShortcut } from './epiView.js';
 import { renderRelatorioView } from './relatorioView.js';
@@ -4567,169 +4568,632 @@ function handleApagarNotaSaida(nota) {
   });
 }
 
-function openMaterialModal(existing = null) {
+function buildMaterialHistoryFromState(materialId) {
+  if (!materialId) return [];
+  const events = [];
+
+  (state.movimentacoes || [])
+    .filter((m) => m.material_id === materialId)
+    .forEach((m) => {
+      events.push({
+        id: `mov-${m.id}`,
+        tipo: m.tipo === 'saida' ? 'saida' : 'entrada',
+        data: m.data_movimentacao || m.created_at,
+        quantidade: Number(m.quantidade) || 0,
+        quantidade_devolvida: 0,
+        fornecedor: m.fornecedor || null,
+        nota_id: null,
+        nota_numero: null,
+        assinada: true,
+        continua: false,
+        funcionario: m.funcionario || null,
+        registrado_por_nome:
+          (m.registrado_por_profile && m.registrado_por_profile.nome) || null,
+        observacao: m.observacao || null,
+        nota_observacao: null,
+        fotos_urls: Array.isArray(m.fotos_urls) ? m.fotos_urls : [],
+      });
+    });
+
+  (state.saidas || []).forEach((nota) => {
+    (nota.itens || [])
+      .filter((item) => item.material_id === materialId)
+      .forEach((item) => {
+        events.push({
+          id: `saida-item-${item.id}`,
+          tipo: 'saida',
+          data: nota.data_saida || nota.created_at,
+          quantidade: Number(item.quantidade) || 0,
+          quantidade_devolvida: Number(item.quantidade_devolvida) || 0,
+          fornecedor: null,
+          nota_id: nota.id,
+          nota_numero: nota.numero,
+          assinada: Boolean(nota.assinada),
+          continua: Boolean(nota.continua),
+          funcionario: nota.funcionario || null,
+          registrado_por_nome:
+            (nota.registrado_por_profile && nota.registrado_por_profile.nome) || null,
+          observacao: item.observacao || null,
+          nota_observacao: nota.observacao || null,
+          fotos_urls: item.foto_url ? [item.foto_url] : [],
+        });
+      });
+  });
+
+  return events.sort((a, b) => new Date(b.data) - new Date(a.data));
+}
+
+function openMaterialModal(existing = null, initialTab = 'dados') {
   const isEdit = Boolean(existing);
   const unidades = ['un', 'par', 'cx', 'kg', 'g', 'm', 'cm', 'L', 'mL', 'rl', 'pct', 'jg'];
   const initialFotoUrl = existing && existing.foto_url ? existing.foto_url : null;
+  const matTabs = ['dados', 'historico'];
+  let activeTab = matTabs.includes(initialTab) ? initialTab : 'dados';
+  let historyFilter = 'all'; // 'all' | 'entrada' | 'saida'
+  let historyEvents = isEdit ? buildMaterialHistoryFromState(existing.id) : [];
 
   openModal({
-    title: isEdit ? 'Editar Material' : 'Novo Material',
+    title: isEdit ? existing.nome : 'Novo Material',
     subtitle: isEdit
-      ? 'Altere os dados cadastrais e a foto do item. Para mudar o saldo, use Entrada ou Saída.'
+      ? `${existing.categoria || 'Geral'}${existing.codigo ? ` • ${existing.codigo}` : ''} • Saldo atual: ${formatNumber(existing.quantidade_atual)} ${existing.unidade || 'un'}`
       : 'Cadastre um novo item no catálogo do almoxarifado.',
     size: 'full',
     bodyHtml: `
-      <form id="mat-form" class="form-stack fullscreen-form">
-        <div class="catalog-form-grid">
-          <div class="form-stack">
-            <div class="form-row">
-              <div class="field">
-                <label for="mat-codigo" class="field__label">Código / SKU</label>
-                <input
-                  type="text"
-                  id="mat-codigo"
-                  class="input mono"
-                  placeholder="Ex: MAT-001"
-                  value="${escapeHtml(existing ? existing.codigo || '' : '')}"
-                />
-              </div>
-              <div class="field">
-                <label for="mat-categoria" class="field__label">Categoria</label>
-                <input
-                  type="text"
-                  id="mat-categoria"
-                  class="input"
-                  placeholder="Ex: Ferramenta, Material, Elétrica"
-                  value="${escapeHtml(existing ? existing.categoria || 'Geral' : '')}"
-                />
-              </div>
-            </div>
-
-            <div class="field">
-              <label for="mat-nome" class="field__label">Nome do Material *</label>
-              <input
-                type="text"
-                id="mat-nome"
-                class="input"
-                placeholder="Ex: Esmerilhadeira Angular 4.1/2"
-                value="${escapeHtml(existing ? existing.nome : '')}"
-                required
-              />
-            </div>
-
-            <div class="form-row form-row--3">
-              <div class="field">
-                <label for="mat-unidade" class="field__label">Unidade *</label>
-                <select id="mat-unidade" class="input">
-                  ${unidades
-                    .map(
-                      (u) => `
-                    <option value="${u}" ${
-                        existing && existing.unidade === u ? 'selected' : ''
-                      }>${u}</option>
-                  `
-                    )
-                    .join('')}
-                </select>
-              </div>
-
-              <div class="field">
-                <label for="mat-minimo" class="field__label">Estoque Mínimo</label>
-                <input
-                  type="number"
-                  id="mat-minimo"
-                  class="input mono"
-                  step="any"
-                  min="0"
-                  value="${existing ? Number(existing.estoque_minimo) : 0}"
-                />
-              </div>
-
-              ${
-                !isEdit
-                  ? `
-                <div class="field">
-                  <label for="mat-inicial" class="field__label">Estoque Inicial</label>
-                  <input
-                    type="number"
-                    id="mat-inicial"
-                    class="input mono"
-                    step="any"
-                    min="0"
-                    value="0"
-                  />
-                </div>
-              `
-                  : `
-                <div class="field">
-                  <label class="field__label">Saldo Atual</label>
-                  <input
-                    type="text"
-                    class="input mono"
-                    value="${escapeHtml(formatNumber(existing.quantidade_atual))} ${escapeHtml(
-                      existing.unidade || 'un'
-                    )}"
-                    disabled
-                  />
-                </div>
-              `
-              }
-            </div>
-
-            <div class="field">
-              <label for="mat-localizacao" class="field__label">Localização no Almoxarifado</label>
-              <input
-                type="text"
-                id="mat-localizacao"
-                class="input"
-                placeholder="Ex: Prateleira A2, Gaveta 4"
-                value="${escapeHtml(existing ? existing.localizacao || '' : '')}"
-              />
-            </div>
-
-            <div class="field">
-              <label for="mat-obs" class="field__label">Observação</label>
-              <textarea id="mat-obs" class="input textarea" rows="3" placeholder="Detalhes técnicos, voltagem, marca preferencial...">${escapeHtml(
-                existing ? existing.observacao || '' : ''
-              )}</textarea>
-            </div>
-          </div>
-
-          <div class="material-inspector">
-            <div class="material-inspector__section-head">
-              <span class="field__label">Foto do Material (opcional)</span>
-            </div>
-            <div class="material-inspector__photo-stage" id="mat-photo-stage"></div>
-            <div class="material-inspector__photo-actions">
-              <label class="btn btn--secondary btn--sm">
-                <span class="btn__icon">${ICONS.camera}</span>
-                <span id="mat-photo-btn-text">${initialFotoUrl ? 'Trocar Foto' : 'Selecionar Foto'}</span>
-                <input type="file" id="mat-photo-input" accept="image/*" hidden />
-              </label>
-              <button type="button" class="btn btn--ghost btn--sm" id="mat-photo-remove" style="display: ${
-                initialFotoUrl ? 'inline-flex' : 'none'
-              };">
-                Remover Foto
-              </button>
-            </div>
-            <span class="field__hint">Esta foto aparece automaticamente ao selecionar o material nas Notas de Saída.</span>
-          </div>
-        </div>
-
-        <div id="mat-feedback" class="form-feedback"></div>
-
-        <div class="modal__footer">
-          <button type="button" class="btn btn--secondary" id="mat-cancel">Cancelar</button>
-          <button type="submit" class="btn btn--primary" id="mat-submit">
-            ${isEdit ? 'Salvar Alterações' : 'Cadastrar Material'}
+      <div class="fullscreen-form" id="mat-modal-shell">
+        <div class="top-tabs top-tabs--modal" role="tablist" aria-label="Seções do Material">
+          <button
+            type="button"
+            role="tab"
+            class="top-tab ${activeTab === 'dados' ? 'top-tab--active' : ''}"
+            data-mat-tab="dados"
+            aria-selected="${activeTab === 'dados'}"
+          >
+            Dados
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="top-tab ${activeTab === 'historico' ? 'top-tab--active' : ''}"
+            data-mat-tab="historico"
+            aria-selected="${activeTab === 'historico'}"
+          >
+            Histórico
+            <span class="count-pill" id="mat-hist-count">${historyEvents.length}</span>
           </button>
         </div>
-      </form>
+
+        <div id="mat-tab-content" class="modal-tab-content">
+          <div id="mat-panel-dados" class="modal-tab-pane" ${
+            activeTab !== 'dados' ? 'hidden' : ''
+          }>
+            <form id="mat-form" class="form-stack modal-tab-form">
+              <div class="catalog-form-grid">
+                <div class="form-stack">
+                  <div class="form-row">
+                    <div class="field">
+                      <label for="mat-codigo" class="field__label">Código / SKU</label>
+                      <input
+                        type="text"
+                        id="mat-codigo"
+                        class="input mono"
+                        placeholder="Ex: MAT-001"
+                        value="${escapeHtml(existing ? existing.codigo || '' : '')}"
+                      />
+                    </div>
+                    <div class="field">
+                      <label for="mat-categoria" class="field__label">Categoria</label>
+                      <input
+                        type="text"
+                        id="mat-categoria"
+                        class="input"
+                        placeholder="Ex: Ferramenta, Material, Elétrica"
+                        value="${escapeHtml(existing ? existing.categoria || 'Geral' : '')}"
+                      />
+                    </div>
+                  </div>
+
+                  <div class="field">
+                    <label for="mat-nome" class="field__label">Nome do Material *</label>
+                    <input
+                      type="text"
+                      id="mat-nome"
+                      class="input"
+                      placeholder="Ex: Esmerilhadeira Angular 4.1/2"
+                      value="${escapeHtml(existing ? existing.nome : '')}"
+                      required
+                    />
+                  </div>
+
+                  <div class="form-row form-row--3">
+                    <div class="field">
+                      <label for="mat-unidade" class="field__label">Unidade *</label>
+                      <select id="mat-unidade" class="input">
+                        ${unidades
+                          .map(
+                            (u) => `
+                          <option value="${u}" ${
+                              existing && existing.unidade === u ? 'selected' : ''
+                            }>${u}</option>
+                        `
+                          )
+                          .join('')}
+                      </select>
+                    </div>
+
+                    <div class="field">
+                      <label for="mat-minimo" class="field__label">Estoque Mínimo</label>
+                      <input
+                        type="number"
+                        id="mat-minimo"
+                        class="input mono"
+                        step="any"
+                        min="0"
+                        value="${existing ? Number(existing.estoque_minimo) : 0}"
+                      />
+                    </div>
+
+                    ${
+                      !isEdit
+                        ? `
+                      <div class="field">
+                        <label for="mat-inicial" class="field__label">Estoque Inicial</label>
+                        <input
+                          type="number"
+                          id="mat-inicial"
+                          class="input mono"
+                          step="any"
+                          min="0"
+                          value="0"
+                        />
+                      </div>
+                    `
+                        : `
+                      <div class="field">
+                        <label class="field__label">Saldo Atual</label>
+                        <input
+                          type="text"
+                          class="input mono"
+                          value="${escapeHtml(formatNumber(existing.quantidade_atual))} ${escapeHtml(
+                            existing.unidade || 'un'
+                          )}"
+                          disabled
+                        />
+                      </div>
+                    `
+                    }
+                  </div>
+
+                  <div class="field">
+                    <label for="mat-localizacao" class="field__label">Localização no Almoxarifado</label>
+                    <input
+                      type="text"
+                      id="mat-localizacao"
+                      class="input"
+                      placeholder="Ex: Prateleira A2, Gaveta 4"
+                      value="${escapeHtml(existing ? existing.localizacao || '' : '')}"
+                    />
+                  </div>
+
+                  <div class="field">
+                    <label for="mat-obs" class="field__label">Observação</label>
+                    <textarea id="mat-obs" class="input textarea" rows="3" placeholder="Detalhes técnicos, voltagem, marca preferencial...">${escapeHtml(
+                      existing ? existing.observacao || '' : ''
+                    )}</textarea>
+                  </div>
+                </div>
+
+                <div class="material-inspector">
+                  <div class="material-inspector__section-head">
+                    <span class="field__label">Foto do Material (opcional)</span>
+                  </div>
+                  <div class="material-inspector__photo-stage" id="mat-photo-stage"></div>
+                  <div class="material-inspector__photo-actions">
+                    <label class="btn btn--secondary btn--sm">
+                      <span class="btn__icon">${ICONS.camera}</span>
+                      <span id="mat-photo-btn-text">${initialFotoUrl ? 'Trocar Foto' : 'Selecionar Foto'}</span>
+                      <input type="file" id="mat-photo-input" accept="image/*" hidden />
+                    </label>
+                    <button type="button" class="btn btn--ghost btn--sm" id="mat-photo-remove" style="display: ${
+                      initialFotoUrl ? 'inline-flex' : 'none'
+                    };">
+                      Remover Foto
+                    </button>
+                  </div>
+                  <span class="field__hint">Esta foto aparece automaticamente ao selecionar o material nas Notas de Saída.</span>
+                </div>
+              </div>
+
+              <div id="mat-feedback" class="form-feedback"></div>
+
+              <div class="modal__footer">
+                <button type="button" class="btn btn--secondary" id="mat-cancel">Cancelar</button>
+                <button type="submit" class="btn btn--primary" id="mat-submit">
+                  ${isEdit ? 'Salvar Alterações' : 'Cadastrar Material'}
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div id="mat-panel-historico" class="modal-tab-pane" ${
+            activeTab !== 'historico' ? 'hidden' : ''
+          }>
+            <div id="mat-history-body" class="material-history-wrap"></div>
+            <div class="modal__footer modal__footer--split">
+              <div class="row-actions" style="flex-wrap: wrap;">
+                ${
+                  isEdit
+                    ? `
+                  <button type="button" class="btn btn--success btn--sm" id="mat-hist-entrada">
+                    <span class="btn__icon">${ICONS.arrowDownLeft}</span>
+                    <span>Registrar Entrada</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn--secondary btn--sm"
+                    id="mat-hist-saida"
+                    ${Number(existing.quantidade_atual) <= 0 ? 'disabled' : ''}
+                  >
+                    <span class="btn__icon">${ICONS.saidas}</span>
+                    <span>Registrar Saída</span>
+                  </button>
+                `
+                    : ''
+                }
+              </div>
+              <button type="button" class="btn btn--primary btn--sm" id="mat-hist-close">
+                Fechar
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
     `,
     onMount(modal) {
       let currentFotoUrl = initialFotoUrl;
       let pendingFile = null;
       let pendingPreviewUrl = null;
+      let isMounted = true;
+
+      const shellEl = modal.querySelector('#mat-modal-shell');
+      const tabContentEl = modal.querySelector('#mat-tab-content');
+      const dadosPane = modal.querySelector('#mat-panel-dados');
+      const historicoPane = modal.querySelector('#mat-panel-historico');
+      const histCountEl = modal.querySelector('#mat-hist-count');
+      const histBodyEl = modal.querySelector('#mat-history-body');
+      const tabButtons = Array.from(modal.querySelectorAll('[data-mat-tab]'));
+
+      const renderHistoryPane = () => {
+        if (!histBodyEl) return;
+        if (histCountEl) histCountEl.textContent = String(historyEvents.length);
+
+        if (!isEdit) {
+          histBodyEl.innerHTML = `
+            <div class="empty-state">
+              <div class="empty-state__icon">${ICONS.estoque}</div>
+              <h3>Sem histórico ainda</h3>
+              <p>Cadastre o material na aba <strong>Dados</strong> primeiro para acompanhar todas as entradas e saídas dele aqui.</p>
+            </div>
+          `;
+          return;
+        }
+
+        const unit = existing.unidade || 'un';
+        const entradasList = historyEvents.filter((ev) => ev.tipo === 'entrada');
+        const saidasList = historyEvents.filter((ev) => ev.tipo === 'saida');
+        const totalEntradasQtd = entradasList.reduce((acc, ev) => acc + (Number(ev.quantidade) || 0), 0);
+        const totalSaidasQtd = saidasList.reduce((acc, ev) => acc + (Number(ev.quantidade) || 0), 0);
+        const totalDevolvidoQtd = saidasList.reduce(
+          (acc, ev) => acc + (Number(ev.quantidade_devolvida) || 0),
+          0
+        );
+
+        const filteredEvents = historyEvents.filter((ev) => {
+          if (historyFilter === 'entrada') return ev.tipo === 'entrada';
+          if (historyFilter === 'saida') return ev.tipo === 'saida';
+          return true;
+        });
+
+        histBodyEl.innerHTML = `
+          <div class="material-history-stats">
+            <div class="material-history-stat">
+              <span class="material-history-stat__label">Saldo Atual</span>
+              <strong class="material-history-stat__value mono">${escapeHtml(
+                formatNumber(existing.quantidade_atual)
+              )} <span class="unit-label">${escapeHtml(unit)}</span></strong>
+            </div>
+            <div class="material-history-stat material-history-stat--in">
+              <span class="material-history-stat__label">Total de Entradas (${entradasList.length})</span>
+              <strong class="material-history-stat__value mono">+${escapeHtml(
+                formatNumber(totalEntradasQtd)
+              )} <span class="unit-label">${escapeHtml(unit)}</span></strong>
+            </div>
+            <div class="material-history-stat material-history-stat--out">
+              <span class="material-history-stat__label">Total de Saídas (${saidasList.length})</span>
+              <strong class="material-history-stat__value mono">-${escapeHtml(
+                formatNumber(totalSaidasQtd)
+              )} <span class="unit-label">${escapeHtml(unit)}</span></strong>
+              ${
+                totalDevolvidoQtd > 0
+                  ? `<span class="material-history-stat__sub">Devolvido: ${escapeHtml(
+                      formatNumber(totalDevolvidoQtd)
+                    )} ${escapeHtml(unit)}</span>`
+                  : ''
+              }
+            </div>
+          </div>
+
+          <div class="material-history-toolbar">
+            <div class="segmented" role="tablist" aria-label="Filtrar movimentações">
+              <button
+                type="button"
+                class="segmented__btn ${historyFilter === 'all' ? 'segmented__btn--active' : ''}"
+                data-hist-filter="all"
+              >
+                Todos <span class="count-pill">${historyEvents.length}</span>
+              </button>
+              <button
+                type="button"
+                class="segmented__btn ${historyFilter === 'entrada' ? 'segmented__btn--active' : ''}"
+                data-hist-filter="entrada"
+              >
+                Entradas <span class="count-pill">${entradasList.length}</span>
+              </button>
+              <button
+                type="button"
+                class="segmented__btn ${historyFilter === 'saida' ? 'segmented__btn--active' : ''}"
+                data-hist-filter="saida"
+              >
+                Saídas <span class="count-pill">${saidasList.length}</span>
+              </button>
+            </div>
+          </div>
+
+          ${
+            filteredEvents.length === 0
+              ? `
+            <div class="empty-state">
+              <div class="empty-state__icon">${ICONS.receipt}</div>
+              <h3>Nenhuma movimentação registrada</h3>
+              <p>${
+                historyEvents.length === 0
+                  ? 'Quando houver entradas ou saídas deste material, todas as datas e detalhes aparecerão aqui.'
+                  : 'Nenhuma movimentação corresponde ao filtro selecionado.'
+              }</p>
+            </div>
+          `
+              : `
+            <div class="panel">
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Tipo</th>
+                      <th>Data / Hora</th>
+                      <th>Quantidade</th>
+                      <th>Colaborador / Origem</th>
+                      <th>Observação / Fotos</th>
+                      <th>Registrado por</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${filteredEvents
+                      .map((ev) => {
+                        const isEntrada = ev.tipo === 'entrada';
+                        const volta = Number(ev.quantidade_devolvida) || 0;
+                        const hasVolta = !isEntrada && volta > 0;
+                        const fullyReturned = !isEntrada && volta >= Number(ev.quantidade) && Number(ev.quantidade) > 0;
+                        const func = ev.funcionario || null;
+                        const obsText = [ev.observacao, ev.nota_observacao]
+                          .filter(Boolean)
+                          .join(' • ');
+                        const fotos = Array.isArray(ev.fotos_urls) ? ev.fotos_urls : [];
+
+                        return `
+                          <tr>
+                            <td class="text-nowrap">
+                              <div class="hist-type-stack">
+                                <span class="status-pill ${
+                                  isEntrada ? 'status-pill--ok' : 'status-pill--danger'
+                                }">
+                                  ${isEntrada ? 'Entrada' : 'Saída'}
+                                </span>
+                                ${
+                                  !isEntrada && ev.continua
+                                    ? '<span class="status-pill status-pill--info">Contínuo</span>'
+                                    : ''
+                                }
+                                ${
+                                  !isEntrada && !ev.assinada && ev.nota_id
+                                    ? '<span class="status-pill status-pill--warning">Não assinada</span>'
+                                    : ''
+                                }
+                                ${
+                                  fullyReturned
+                                    ? '<span class="status-pill status-pill--ok">Devolvido</span>'
+                                    : hasVolta
+                                    ? '<span class="status-pill status-pill--warning">Parcial</span>'
+                                    : ''
+                                }
+                              </div>
+                            </td>
+                            <td class="mono text-nowrap">${escapeHtml(formatDateTime(ev.data))}</td>
+                            <td class="mono text-nowrap">
+                              ${
+                                isEntrada
+                                  ? `<span class="qty-chip qty-chip--in">+${escapeHtml(
+                                      formatNumber(ev.quantidade)
+                                    )} ${escapeHtml(unit)}</span>`
+                                  : hasVolta
+                                  ? `<span class="saida-volta-badge">Saída: <strong>${escapeHtml(
+                                      formatNumber(ev.quantidade)
+                                    )}</strong> / Volta: <strong>${escapeHtml(
+                                      formatNumber(volta)
+                                    )}</strong> <span class="unit-label">${escapeHtml(
+                                      unit
+                                    )}</span></span>`
+                                  : `<span class="qty-chip qty-chip--out">-${escapeHtml(
+                                      formatNumber(ev.quantidade)
+                                    )} ${escapeHtml(unit)}</span>`
+                              }
+                            </td>
+                            <td>
+                              ${
+                                isEntrada
+                                  ? `<div class="cell-primary">${escapeHtml(
+                                      ev.fornecedor || 'Entrada no estoque'
+                                    )}</div>`
+                                  : `
+                                    <div class="hist-origin-row">
+                                      <span class="cell-primary">${escapeHtml(
+                                        (func && func.nome) || 'Colaborador não informado'
+                                      )}</span>
+                                      ${
+                                        func && func.cargo
+                                          ? `<span class="cargo-inline">${escapeHtml(func.cargo)}</span>`
+                                          : ''
+                                      }
+                                    </div>
+                                    ${
+                                      ev.nota_id
+                                        ? `<button type="button" class="btn btn--xs btn--soft-neutral" data-hist-open-nota="${escapeHtml(
+                                            ev.nota_id
+                                          )}" style="margin-top: 4px;">
+                                            <span class="btn__icon">${ICONS.receipt}</span>
+                                            <span>Nota ${escapeHtml(formatNotaNumero(ev.nota_numero))}</span>
+                                          </button>`
+                                        : ''
+                                    }
+                                  `
+                              }
+                            </td>
+                            <td class="cell-obs">
+                              ${obsText ? `<div>${escapeHtml(obsText)}</div>` : '<span class="cell-secondary">—</span>'}
+                              ${
+                                fotos.length > 0
+                                  ? `<button type="button" class="btn btn--xs btn--soft-neutral" data-hist-view-fotos="${escapeHtml(
+                                      ev.id
+                                    )}" style="margin-top: 4px;">
+                                      <span class="btn__icon">${ICONS.images}</span>
+                                      <span>${fotos.length} ${fotos.length === 1 ? 'foto' : 'fotos'}</span>
+                                    </button>`
+                                  : ''
+                              }
+                            </td>
+                            <td class="cell-secondary text-nowrap">${escapeHtml(
+                              ev.registrado_por_nome || '—'
+                            )}</td>
+                          </tr>
+                        `;
+                      })
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          `
+          }
+        `;
+
+        histBodyEl.querySelectorAll('[data-hist-filter]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            historyFilter = btn.dataset.histFilter;
+            renderHistoryPane();
+          });
+        });
+
+        histBodyEl.querySelectorAll('[data-hist-open-nota]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const nota = (state.saidas || []).find((n) => n.id === btn.dataset.histOpenNota);
+            if (nota) {
+              if (pendingPreviewUrl) URL.revokeObjectURL(pendingPreviewUrl);
+              openNotaSaidaModal(nota);
+            } else {
+              showToast('Nota fora da janela recente carregada.', 'info');
+            }
+          });
+        });
+
+        histBodyEl.querySelectorAll('[data-hist-view-fotos]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const ev = historyEvents.find((item) => item.id === btn.dataset.histViewFotos);
+            if (ev && ev.fotos_urls && ev.fotos_urls.length > 0) {
+              openPhotosLightboxModal(
+                ev.fotos_urls,
+                `Fotos — ${existing.nome} (${formatDateTime(ev.data)})`
+              );
+            }
+          });
+        });
+      };
+
+      const switchTab = (nextTab, direction = null) => {
+        if (!matTabs.includes(nextTab) || nextTab === activeTab) return;
+        const oldIdx = matTabs.indexOf(activeTab);
+        const newIdx = matTabs.indexOf(nextTab);
+        const slideDir = direction || (newIdx > oldIdx ? 'left' : 'right');
+        activeTab = nextTab;
+
+        tabButtons.forEach((btn) => {
+          const isActive = btn.dataset.matTab === activeTab;
+          btn.classList.toggle('top-tab--active', isActive);
+          btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+        });
+
+        dadosPane.hidden = activeTab !== 'dados';
+        historicoPane.hidden = activeTab !== 'historico';
+        applyTabSlideAnimation(activeTab === 'dados' ? dadosPane : historicoPane, slideDir);
+      };
+
+      tabButtons.forEach((btn) => {
+        btn.addEventListener('click', () => switchTab(btn.dataset.matTab));
+      });
+
+      bindSwipeTabs(tabContentEl, {
+        tabs: matTabs,
+        getCurrentTab: () => activeTab,
+        allowInsideModal: true,
+        onChangeTab: (nextTab, dir) => switchTab(nextTab, dir),
+      });
+
+      renderHistoryPane();
+
+      // Carrega o histórico completo diretamente do Supabase (sem corte de limite global)
+      if (isEdit) {
+        listMaterialHistory(existing.id)
+          .then((freshEvents) => {
+            if (!isMounted || !document.body.contains(shellEl)) return;
+            historyEvents = freshEvents;
+            renderHistoryPane();
+          })
+          .catch(() => {
+            // Mantém o histórico já montado da memória caso falhe
+          });
+      }
+
+      const histEntradaBtn = modal.querySelector('#mat-hist-entrada');
+      if (histEntradaBtn) {
+        histEntradaBtn.addEventListener('click', () => {
+          isMounted = false;
+          if (pendingPreviewUrl) URL.revokeObjectURL(pendingPreviewUrl);
+          openMovimentacaoModal('entrada', existing.id);
+        });
+      }
+      const histSaidaBtn = modal.querySelector('#mat-hist-saida');
+      if (histSaidaBtn) {
+        histSaidaBtn.addEventListener('click', () => {
+          isMounted = false;
+          if (pendingPreviewUrl) URL.revokeObjectURL(pendingPreviewUrl);
+          openMovimentacaoModal('saida', existing.id);
+        });
+      }
+      const histCloseBtn = modal.querySelector('#mat-hist-close');
+      if (histCloseBtn) {
+        histCloseBtn.addEventListener('click', () => {
+          isMounted = false;
+          if (pendingPreviewUrl) URL.revokeObjectURL(pendingPreviewUrl);
+          closeModal();
+        });
+      }
 
       const photoStage = modal.querySelector('#mat-photo-stage');
       const photoInput = modal.querySelector('#mat-photo-input');
@@ -4779,6 +5243,7 @@ function openMaterialModal(existing = null) {
       });
 
       modal.querySelector('#mat-cancel').addEventListener('click', () => {
+        isMounted = false;
         if (pendingPreviewUrl) URL.revokeObjectURL(pendingPreviewUrl);
         closeModal();
       });
@@ -4819,6 +5284,7 @@ function openMaterialModal(existing = null) {
             },
             existing ? existing.id : null
           );
+          isMounted = false;
           if (pendingPreviewUrl) URL.revokeObjectURL(pendingPreviewUrl);
           closeModal();
           showToast(

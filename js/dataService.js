@@ -2940,3 +2940,392 @@ export async function apagarNotaSaidaEpi(epiSaidaId) {
   });
   if (error) throw new Error(translateSupabaseError(error));
 }
+
+// ============================================================================
+// HISTÓRICO INDIVIDUAL POR MATERIAL E POR EPI (ENTRADAS + SAÍDAS)
+// ============================================================================
+
+export async function listMaterialHistory(materialId) {
+  if (!materialId) return [];
+
+  if (currentMode === 'demo') {
+    const db = loadDemoDb();
+    const events = [];
+
+    (db.movimentacoes || [])
+      .filter((m) => m.material_id === materialId)
+      .forEach((m) => {
+        const autor = db.profiles.find((p) => p.id === m.registrado_por) || null;
+        const func = db.funcionarios.find((f) => f.id === m.funcionario_id) || null;
+        events.push({
+          id: `mov-${m.id}`,
+          tipo: m.tipo === 'saida' ? 'saida' : 'entrada',
+          data: m.data_movimentacao || m.created_at,
+          quantidade: Number(m.quantidade) || 0,
+          quantidade_devolvida: 0,
+          fornecedor: m.fornecedor || null,
+          nota_id: null,
+          nota_numero: null,
+          assinada: true,
+          continua: false,
+          funcionario: func
+            ? { id: func.id, nome: func.nome, cargo: func.cargo, setor: func.setor }
+            : null,
+          registrado_por_nome: autor ? autor.nome : null,
+          observacao: m.observacao || null,
+          nota_observacao: null,
+          fotos_urls: Array.isArray(m.fotos_urls) ? m.fotos_urls : [],
+        });
+      });
+
+    (db.saidas || []).forEach((nota) => {
+      const autor = db.profiles.find((p) => p.id === nota.registrado_por) || null;
+      const func = db.funcionarios.find((f) => f.id === nota.funcionario_id) || null;
+      (nota.itens || [])
+        .filter((i) => i.material_id === materialId)
+        .forEach((item) => {
+          events.push({
+            id: `saida-item-${item.id}`,
+            tipo: 'saida',
+            data: nota.data_saida || nota.created_at,
+            quantidade: Number(item.quantidade) || 0,
+            quantidade_devolvida: Number(item.quantidade_devolvida) || 0,
+            fornecedor: null,
+            nota_id: nota.id,
+            nota_numero: nota.numero,
+            assinada: Boolean(nota.assinada),
+            continua: Boolean(nota.continua),
+            funcionario: func
+              ? { id: func.id, nome: func.nome, cargo: func.cargo, setor: func.setor }
+              : null,
+            registrado_por_nome: autor ? autor.nome : null,
+            observacao: item.observacao || null,
+            nota_observacao: nota.observacao || null,
+            fotos_urls: item.foto_url ? [item.foto_url] : [],
+          });
+        });
+    });
+
+    return events.sort((a, b) => new Date(b.data) - new Date(a.data));
+  }
+
+  // 1. Entradas (e eventuais saídas legadas) em public.movimentacoes
+  const fetchMovs = (withFotos) =>
+    supabaseClient
+      .from('movimentacoes')
+      .select(
+        `
+        id,
+        tipo,
+        quantidade,
+        fornecedor,
+        observacao,
+        ${withFotos ? 'fotos_urls,' : ''}
+        data_movimentacao,
+        created_at,
+        funcionario:funcionarios ( id, nome, cargo, setor ),
+        registrado_por_profile:profiles!movimentacoes_registrado_por_fkey ( id, nome )
+      `
+      )
+      .eq('material_id', materialId)
+      .order('data_movimentacao', { ascending: false })
+      .limit(500);
+
+  // 2. Saídas em public.saida_itens + public.saidas
+  const fetchSaidaItens = ({ withDevolucao, withItemExtras, withAssinatura }) =>
+    supabaseClient
+      .from('saida_itens')
+      .select(
+        `
+        id,
+        saida_id,
+        quantidade,
+        ${withDevolucao ? 'quantidade_devolvida,' : ''}
+        ${withItemExtras ? 'observacao, foto_url,' : ''}
+        saida:saidas (
+          id,
+          numero,
+          observacao,
+          ${withAssinatura ? 'assinada,' : ''}
+          ${withDevolucao ? 'continua,' : ''}
+          data_saida,
+          created_at,
+          funcionario:funcionarios ( id, nome, cargo, setor ),
+          registrado_por_profile:profiles!saidas_registrado_por_fkey ( id, nome )
+        )
+      `
+      )
+      .eq('material_id', materialId)
+      .limit(500);
+
+  const [movInitial, saidaInitial] = await Promise.all([
+    fetchMovs(true),
+    fetchSaidaItens({ withDevolucao: true, withItemExtras: true, withAssinatura: true }),
+  ]);
+
+  let movRes = movInitial;
+  if (movRes.error && String(movRes.error.message || '').toLowerCase().includes('fotos_urls')) {
+    movRes = await fetchMovs(false);
+  }
+
+  let saidaRes = saidaInitial;
+  if (saidaRes.error) {
+    const msg = String(saidaRes.error.message || '').toLowerCase();
+    if (msg.includes('foto_url') || msg.includes('observacao')) {
+      saidaRes = await fetchSaidaItens({
+        withDevolucao: true,
+        withItemExtras: false,
+        withAssinatura: true,
+      });
+    }
+    if (saidaRes.error) {
+      const msg2 = String(saidaRes.error.message || '').toLowerCase();
+      if (msg2.includes('continua') || msg2.includes('quantidade_devolvida')) {
+        saidaRes = await fetchSaidaItens({
+          withDevolucao: false,
+          withItemExtras: false,
+          withAssinatura: true,
+        });
+      }
+    }
+    if (saidaRes.error && String(saidaRes.error.message || '').toLowerCase().includes('assinada')) {
+      saidaRes = await fetchSaidaItens({
+        withDevolucao: false,
+        withItemExtras: false,
+        withAssinatura: false,
+      });
+    }
+  }
+
+  const events = [];
+
+  if (!movRes.error && Array.isArray(movRes.data)) {
+    movRes.data.forEach((m) => {
+      events.push({
+        id: `mov-${m.id}`,
+        tipo: m.tipo === 'saida' ? 'saida' : 'entrada',
+        data: m.data_movimentacao || m.created_at,
+        quantidade: Number(m.quantidade) || 0,
+        quantidade_devolvida: 0,
+        fornecedor: m.fornecedor || null,
+        nota_id: null,
+        nota_numero: null,
+        assinada: true,
+        continua: false,
+        funcionario: m.funcionario || null,
+        registrado_por_nome:
+          (m.registrado_por_profile && m.registrado_por_profile.nome) || null,
+        observacao: m.observacao || null,
+        nota_observacao: null,
+        fotos_urls: Array.isArray(m.fotos_urls) ? m.fotos_urls : [],
+      });
+    });
+  }
+
+  if (!saidaRes.error && Array.isArray(saidaRes.data)) {
+    saidaRes.data.forEach((row) => {
+      const nota = row.saida;
+      if (!nota) return;
+      events.push({
+        id: `saida-item-${row.id}`,
+        tipo: 'saida',
+        data: nota.data_saida || nota.created_at,
+        quantidade: Number(row.quantidade) || 0,
+        quantidade_devolvida: Number(row.quantidade_devolvida) || 0,
+        fornecedor: null,
+        nota_id: nota.id,
+        nota_numero: nota.numero,
+        assinada: Boolean(nota.assinada),
+        continua: Boolean(nota.continua),
+        funcionario: nota.funcionario || null,
+        registrado_por_nome:
+          (nota.registrado_por_profile && nota.registrado_por_profile.nome) || null,
+        observacao: row.observacao || null,
+        nota_observacao: nota.observacao || null,
+        fotos_urls: row.foto_url ? [row.foto_url] : [],
+      });
+    });
+  }
+
+  return events.sort((a, b) => new Date(b.data) - new Date(a.data));
+}
+
+export async function listEpiHistory(epiId) {
+  if (!epiId) return [];
+
+  if (currentMode === 'demo') {
+    const db = ensureDemoEpiStructures(loadDemoDb());
+    const events = [];
+
+    (db.epi_entradas || [])
+      .filter((ent) => ent.epi_id === epiId)
+      .forEach((ent) => {
+        const autor = db.profiles.find((p) => p.id === ent.registrado_por) || null;
+        events.push({
+          id: `epi-ent-${ent.id}`,
+          tipo: 'entrada',
+          data: ent.data_entrada || ent.created_at,
+          quantidade: Number(ent.quantidade) || 0,
+          valor_unitario: Number(ent.valor_unitario) || 0,
+          valor_total: Number(ent.valor_total) || 0,
+          fornecedor: ent.fornecedor || null,
+          nota_id: null,
+          nota_numero: null,
+          kit_nome: null,
+          funcionario: null,
+          registrado_por_nome: autor ? autor.nome : null,
+          observacao: ent.observacao || null,
+          nota_observacao: null,
+          fotos_urls: Array.isArray(ent.fotos_urls) ? ent.fotos_urls : [],
+        });
+      });
+
+    (db.epi_saidas || []).forEach((nota) => {
+      const autor = db.profiles.find((p) => p.id === nota.registrado_por) || null;
+      const func = db.funcionarios.find((f) => f.id === nota.funcionario_id) || null;
+      (nota.itens || [])
+        .filter((i) => i.epi_id === epiId)
+        .forEach((item) => {
+          events.push({
+            id: `epi-saida-item-${item.id}`,
+            tipo: 'saida',
+            data: nota.data_saida || nota.created_at,
+            quantidade: Number(item.quantidade) || 0,
+            valor_unitario: null,
+            valor_total: null,
+            fornecedor: null,
+            nota_id: nota.id,
+            nota_numero: nota.numero,
+            kit_nome: nota.kit_nome || null,
+            funcionario: func
+              ? { id: func.id, nome: func.nome, cargo: func.cargo, setor: func.setor }
+              : null,
+            registrado_por_nome: autor ? autor.nome : null,
+            observacao: item.observacao || null,
+            nota_observacao: nota.observacao || null,
+            fotos_urls: item.foto_url ? [item.foto_url] : [],
+          });
+        });
+    });
+
+    return events.sort((a, b) => new Date(b.data) - new Date(a.data));
+  }
+
+  const fetchEntradas = (withExtras) =>
+    supabaseClient
+      .from('epi_entradas')
+      .select(
+        `
+        id,
+        quantidade,
+        ${withExtras ? 'valor_unitario, valor_total, fotos_urls,' : ''}
+        fornecedor,
+        observacao,
+        data_entrada,
+        created_at,
+        registrado_por_profile:profiles!epi_entradas_registrado_por_fkey ( id, nome )
+      `
+      )
+      .eq('epi_id', epiId)
+      .order('data_entrada', { ascending: false })
+      .limit(500);
+
+  const fetchSaidas = (withItemExtras) =>
+    supabaseClient
+      .from('epi_saida_itens')
+      .select(
+        `
+        id,
+        quantidade,
+        ${withItemExtras ? 'observacao, foto_url,' : ''}
+        saida:epi_saidas (
+          id,
+          numero,
+          kit_nome,
+          observacao,
+          data_saida,
+          created_at,
+          funcionario:funcionarios ( id, nome, cargo, setor ),
+          registrado_por_profile:profiles!epi_saidas_registrado_por_fkey ( id, nome )
+        )
+      `
+      )
+      .eq('epi_id', epiId)
+      .limit(500);
+
+  const [entInitial, saidaInitial] = await Promise.all([
+    fetchEntradas(true),
+    fetchSaidas(true),
+  ]);
+
+  let entRes = entInitial;
+  if (
+    entRes.error &&
+    (String(entRes.error.message || '').toLowerCase().includes('valor_unitario') ||
+      String(entRes.error.message || '').toLowerCase().includes('fotos_urls'))
+  ) {
+    entRes = await fetchEntradas(false);
+  }
+
+  let saidaRes = saidaInitial;
+  if (
+    saidaRes.error &&
+    (String(saidaRes.error.message || '').toLowerCase().includes('foto_url') ||
+      String(saidaRes.error.message || '').toLowerCase().includes('observacao'))
+  ) {
+    saidaRes = await fetchSaidas(false);
+  }
+
+  const events = [];
+
+  if (!entRes.error && Array.isArray(entRes.data)) {
+    entRes.data.forEach((ent) => {
+      events.push({
+        id: `epi-ent-${ent.id}`,
+        tipo: 'entrada',
+        data: ent.data_entrada || ent.created_at,
+        quantidade: Number(ent.quantidade) || 0,
+        valor_unitario: Number(ent.valor_unitario) || 0,
+        valor_total: Number(ent.valor_total) || 0,
+        fornecedor: ent.fornecedor || null,
+        nota_id: null,
+        nota_numero: null,
+        kit_nome: null,
+        funcionario: null,
+        registrado_por_nome:
+          (ent.registrado_por_profile && ent.registrado_por_profile.nome) || null,
+        observacao: ent.observacao || null,
+        nota_observacao: null,
+        fotos_urls: Array.isArray(ent.fotos_urls) ? ent.fotos_urls : [],
+      });
+    });
+  }
+
+  if (!saidaRes.error && Array.isArray(saidaRes.data)) {
+    saidaRes.data.forEach((row) => {
+      const nota = row.saida;
+      if (!nota) return;
+      events.push({
+        id: `epi-saida-item-${row.id}`,
+        tipo: 'saida',
+        data: nota.data_saida || nota.created_at,
+        quantidade: Number(row.quantidade) || 0,
+        valor_unitario: null,
+        valor_total: null,
+        fornecedor: null,
+        nota_id: nota.id,
+        nota_numero: nota.numero,
+        kit_nome: nota.kit_nome || null,
+        funcionario: nota.funcionario || null,
+        registrado_por_nome:
+          (nota.registrado_por_profile && nota.registrado_por_profile.nome) || null,
+        observacao: row.observacao || null,
+        nota_observacao: nota.observacao || null,
+        fotos_urls: row.foto_url ? [row.foto_url] : [],
+      });
+    });
+  }
+
+  return events.sort((a, b) => new Date(b.data) - new Date(a.data));
+}
+

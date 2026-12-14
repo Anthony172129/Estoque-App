@@ -292,7 +292,10 @@ export function closeModal(immediate = false) {
  * Permite navegar entre abas (Tabs) arrastando o dedo horizontalmente (swipe)
  * sem interferir em tabelas com rolagem horizontal ou inputs.
  */
-export function bindSwipeTabs(element, { tabs, currentTab, onChangeTab }) {
+export function bindSwipeTabs(
+  element,
+  { tabs, currentTab, getCurrentTab = null, onChangeTab, allowInsideModal = false }
+) {
   if (!element || !Array.isArray(tabs) || tabs.length < 2) return;
   if (typeof onChangeTab !== 'function') return;
 
@@ -306,7 +309,7 @@ export function bindSwipeTabs(element, { tabs, currentTab, onChangeTab }) {
   element.addEventListener(
     'touchstart',
     (e) => {
-      if (e.touches.length !== 1 || isModalOpen()) {
+      if (e.touches.length !== 1 || (!allowInsideModal && isModalOpen())) {
         tracking = false;
         return;
       }
@@ -365,7 +368,8 @@ export function bindSwipeTabs(element, { tabs, currentTab, onChangeTab }) {
         return;
       }
 
-      const currentIdx = tabs.indexOf(currentTab);
+      const activeTab = typeof getCurrentTab === 'function' ? getCurrentTab() : currentTab;
+      const currentIdx = tabs.indexOf(activeTab);
       if (currentIdx === -1) return;
 
       // Arrastou para a esquerda (dx < 0) -> próxima tab; para a direita (dx > 0) -> tab anterior

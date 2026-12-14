@@ -3380,6 +3380,118 @@ code {
   background: var(--accent-soft) !important;
 }
 
+/* ==========================================================================
+   TOP TABS DENTRO DO MODAL DO MATERIAL / EPI E ABA DE HISTÓRICO
+   ========================================================================== */
+
+.top-tabs--modal {
+  flex-shrink: 0;
+  margin-bottom: 4px;
+}
+
+.modal-tab-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.modal-tab-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.modal-tab-pane[hidden] {
+  display: none;
+}
+
+.modal-tab-form {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.modal-tab-form > .modal__footer,
+.modal-tab-pane > .modal__footer {
+  margin-top: auto;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.material-history-wrap {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.material-history-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.material-history-stat {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.material-history-stat__label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.material-history-stat__value {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.material-history-stat--in .material-history-stat__value {
+  color: var(--success-text, #059669);
+}
+
+.material-history-stat--out .material-history-stat__value {
+  color: var(--danger-text, #dc2626);
+}
+
+.material-history-stat__sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.material-history-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.hist-type-stack {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.hist-origin-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 @media (max-width: 960px) {
   .nota-split-layout,
   .catalog-form-grid {
@@ -3412,6 +3524,10 @@ code {
 
   .material-inspector__photo-stage {
     min-height: 180px;
+  }
+
+  .material-history-stats {
+    grid-template-columns: 1fr;
   }
 
   .kits-grid {
