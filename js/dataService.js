@@ -682,6 +682,13 @@ export async function saveMaterial(payload, id = null) {
   if (payload.foto_url !== undefined) {
     cleanPayload.foto_url = payload.foto_url ? String(payload.foto_url).trim() : null;
   }
+  if (id && payload.quantidade_atual !== undefined && payload.quantidade_atual !== '') {
+    const novaQtd = Number(payload.quantidade_atual);
+    if (!Number.isFinite(novaQtd) || novaQtd < 0) {
+      throw new Error('Informe uma quantidade válida (zero ou maior).');
+    }
+    cleanPayload.quantidade_atual = Number(novaQtd.toFixed(2));
+  }
 
   if (!cleanPayload.nome) throw new Error('Informe o nome do material.');
 
@@ -2426,6 +2433,13 @@ export async function saveEpi(payload, id = null) {
   };
   if (payload.foto_url !== undefined) {
     cleanPayload.foto_url = payload.foto_url ? String(payload.foto_url).trim() : null;
+  }
+  if (id && payload.quantidade_atual !== undefined && payload.quantidade_atual !== '') {
+    const novaQtd = Number(payload.quantidade_atual);
+    if (!Number.isFinite(novaQtd) || novaQtd < 0) {
+      throw new Error('Informe uma quantidade válida (zero ou maior).');
+    }
+    cleanPayload.quantidade_atual = Number(novaQtd.toFixed(2));
   }
 
   if (!cleanPayload.nome) throw new Error('Informe o nome do EPI.');

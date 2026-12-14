@@ -4749,14 +4749,15 @@ function openMaterialModal(existing = null, initialTab = 'dados') {
                     `
                         : `
                       <div class="field">
-                        <label class="field__label">Saldo Atual</label>
+                        <label for="mat-qtd-atual" class="field__label">Quantidade em Estoque *</label>
                         <input
-                          type="text"
+                          type="number"
+                          id="mat-qtd-atual"
                           class="input mono"
-                          value="${escapeHtml(formatNumber(existing.quantidade_atual))} ${escapeHtml(
-                            existing.unidade || 'un'
-                          )}"
-                          disabled
+                          step="any"
+                          min="0"
+                          value="${Number(existing.quantidade_atual) || 0}"
+                          required
                         />
                       </div>
                     `
@@ -5270,6 +5271,7 @@ function openMaterialModal(existing = null, initialTab = 'dados') {
 
           submit.textContent = 'Salvando...';
           const inicialEl = modal.querySelector('#mat-inicial');
+          const qtdAtualEl = modal.querySelector('#mat-qtd-atual');
           await saveMaterial(
             {
               codigo: modal.querySelector('#mat-codigo').value,
@@ -5278,6 +5280,7 @@ function openMaterialModal(existing = null, initialTab = 'dados') {
               unidade: modal.querySelector('#mat-unidade').value,
               estoque_minimo: modal.querySelector('#mat-minimo').value,
               estoque_inicial: inicialEl ? inicialEl.value : 0,
+              quantidade_atual: qtdAtualEl ? qtdAtualEl.value : undefined,
               localizacao: modal.querySelector('#mat-localizacao').value,
               observacao: modal.querySelector('#mat-obs').value,
               foto_url: finalFotoUrl,

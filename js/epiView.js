@@ -1618,10 +1618,16 @@ function openEpiModal(existing, ctx, initialTab = 'dados') {
                     `
                         : `
                       <div class="field">
-                        <label class="field__label">Saldo Atual</label>
-                        <input type="text" class="input mono" value="${escapeHtml(
-                          formatNumber(existing.quantidade_atual)
-                        )} ${escapeHtml(existing.unidade || 'un')}" disabled />
+                        <label for="epi-qtd-atual" class="field__label">Quantidade em Estoque *</label>
+                        <input
+                          type="number"
+                          id="epi-qtd-atual"
+                          class="input mono"
+                          step="any"
+                          min="0"
+                          value="${Number(existing.quantidade_atual) || 0}"
+                          required
+                        />
                       </div>
                     `
                     }
@@ -2124,6 +2130,7 @@ function openEpiModal(existing, ctx, initialTab = 'dados') {
           }
           btn.textContent = 'Salvando...';
           const inicialEl = modal.querySelector('#epi-inicial');
+          const qtdAtualEl = modal.querySelector('#epi-qtd-atual');
           await saveEpi(
             {
               ca: modal.querySelector('#epi-ca').value,
@@ -2134,6 +2141,7 @@ function openEpiModal(existing, ctx, initialTab = 'dados') {
               valor_unitario: modal.querySelector('#epi-valor').value,
               estoque_minimo: modal.querySelector('#epi-minimo').value,
               estoque_inicial: inicialEl ? inicialEl.value : 0,
+              quantidade_atual: qtdAtualEl ? qtdAtualEl.value : undefined,
               localizacao: modal.querySelector('#epi-local').value,
               observacao: modal.querySelector('#epi-obs').value,
               foto_url: finalFotoUrl,
