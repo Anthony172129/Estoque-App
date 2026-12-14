@@ -69,6 +69,7 @@ import {
   getInitials,
   renderRoleBadge,
   renderStockStatusBadge,
+  renderMarcaInline,
   showToast,
   openModal,
   closeModal,
@@ -958,11 +959,12 @@ function buildNotaPreview(notaOrItens) {
     .map((i) => {
       const mat = i.material || {};
       const qty = formatNumber(i.quantidade);
+      const nomeComMarca = `${mat.nome || 'Material'}${mat.marca ? ` • ${mat.marca}` : ''}`;
       if (hasReturn) {
         const volta = formatNumber(Number(i.quantidade_devolvida) || 0);
-        return `${mat.nome || 'Material'} (Saída: ${qty} / Volta: ${volta})`;
+        return `${nomeComMarca} (Saída: ${qty} / Volta: ${volta})`;
       }
-      return `${qty} ${mat.unidade || 'un'} ${mat.nome || 'Material'}`;
+      return `${qty} ${mat.unidade || 'un'} ${nomeComMarca}`;
     })
     .join(', ');
   const extra = itens.length - 2;
@@ -999,7 +1001,10 @@ function renderSaidasView(container, slideDirection = null) {
       const obs = `${nota.observacao || ''} ${nota.devolucao_observacao || ''}`;
       const itensText = (nota.itens || [])
         .map(
-          (i) => `${(i.material && i.material.codigo) || ''} ${(i.material && i.material.nome) || ''}`
+          (i) =>
+            `${(i.material && i.material.codigo) || ''} ${(i.material && i.material.nome) || ''} ${
+              (i.material && i.material.marca) || ''
+            }`
         )
         .join(' ');
       return `${numStr} ${nota.numero || ''} ${funcName} ${funcCargo} ${obs} ${itensText}`
@@ -1349,9 +1354,14 @@ function renderSaidasView(container, slideDirection = null) {
                                         <td class="mono cell-secondary">${escapeHtml(
                                           mat.codigo || '—'
                                         )}</td>
-                                        <td class="cell-primary">${escapeHtml(
-                                          mat.nome || 'Material removido'
-                                        )}</td>
+                                        <td class="cell-primary">
+                                          <span class="name-with-badge">
+                                            <span>${escapeHtml(
+                                              mat.nome || 'Material removido'
+                                            )}</span>
+                                            ${renderMarcaInline(mat.marca)}
+                                          </span>
+                                        </td>
                                         <td class="mono text-right text-nowrap">
                                           ${
                                             ret.hasAnyReturn
@@ -1766,7 +1776,7 @@ function renderMateriaisTableMarkup() {
     if (statusFilter === 'zero' && qty > 0) return false;
     if (statusFilter === 'alert' && !(qty <= 0 || (min > 0 && qty <= min))) return false;
     if (!query) return true;
-    return `${m.codigo || ''} ${m.nome} ${m.categoria || ''} ${m.localizacao || ''}`
+    return `${m.codigo || ''} ${m.nome} ${m.marca || ''} ${m.categoria || ''} ${m.localizacao || ''}`
       .toLowerCase()
       .includes(query);
   });
@@ -1779,7 +1789,7 @@ function renderMateriaisTableMarkup() {
           type="search"
           id="filter-estoque-search"
           class="input input--search"
-          placeholder="Buscar por código, nome, categoria ou localização..."
+          placeholder="Buscar por código, nome, marca, categoria ou localização..."
           value="${escapeHtml(state.filters.estoqueSearch)}"
         />
       </div>
@@ -1827,7 +1837,10 @@ function renderMateriaisTableMarkup() {
               )}" title="Dê 2 cliques para editar">
                 <td class="mono text-nowrap">${escapeHtml(m.codigo || '—')}</td>
                 <td>
-                  <div class="cell-primary">${escapeHtml(m.nome)}</div>
+                  <div class="cell-primary name-with-badge">
+                    <span>${escapeHtml(m.nome)}</span>
+                    ${renderMarcaInline(m.marca)}
+                  </div>
                   ${
                     m.localizacao
                       ? `<div class="cell-secondary">Local: ${escapeHtml(
@@ -1909,10 +1922,11 @@ function renderEntradasTableMarkup(entradas) {
   const filtered = entradas.filter((e) => {
     if (!query) return true;
     const matName = (e.material && e.material.nome) || '';
+    const matMarca = (e.material && e.material.marca) || '';
     const matCode = (e.material && e.material.codigo) || '';
     const forn = e.fornecedor || '';
     const obs = e.observacao || '';
-    return `${matName} ${matCode} ${forn} ${obs}`.toLowerCase().includes(query);
+    return `${matName} ${matMarca} ${matCode} ${forn} ${obs}`.toLowerCase().includes(query);
   });
 
   return `
@@ -1923,7 +1937,7 @@ function renderEntradasTableMarkup(entradas) {
           type="search"
           id="filter-entradas-search"
           class="input input--search"
-          placeholder="Buscar por material, fornecedor, NF ou observação..."
+          placeholder="Buscar por material, marca, fornecedor, NF ou observação..."
           value="${escapeHtml(state.filters.entradasSearch)}"
         />
       </div>
@@ -1965,9 +1979,10 @@ function renderEntradasTableMarkup(entradas) {
                       formatDateTime(e.data_movimentacao)
                     )}</td>
                     <td>
-                      <div class="cell-primary">${escapeHtml(
-                        mat.nome || 'Material removido'
-                      )}</div>
+                      <div class="cell-primary name-with-badge">
+                        <span>${escapeHtml(mat.nome || 'Material removido')}</span>
+                        ${renderMarcaInline(mat.marca)}
+                      </div>
                       ${
                         mat.codigo
                           ? `<div class="cell-secondary mono">${escapeHtml(
@@ -2617,9 +2632,9 @@ function openMovimentacaoModal(tipo, preselectedMaterialId = '') {
               <option value="${escapeHtml(m.id)}" ${
                   preselectedMaterialId === m.id ? 'selected' : ''
                 }>
-                ${escapeHtml(m.codigo ? `[${m.codigo}] ` : '')}${escapeHtml(
-                  m.nome
-                )} — Saldo: ${escapeHtml(formatNumber(m.quantidade_atual))} ${escapeHtml(
+                ${escapeHtml(m.codigo ? `[${m.codigo}] ` : '')}${escapeHtml(m.nome)}${
+                  m.marca ? ` • ${escapeHtml(m.marca)}` : ''
+                } — Saldo: ${escapeHtml(formatNumber(m.quantidade_atual))} ${escapeHtml(
                   m.unidade || 'un'
                 )}
               </option>
@@ -2865,9 +2880,9 @@ function openSaidaFormModal({
         const maxAvail = getMaxAvailableForMat(m.id);
         return `
       <option value="${escapeHtml(m.id)}" ${selectedId === m.id ? 'selected' : ''}>
-        ${escapeHtml(m.codigo ? `[${m.codigo}] ` : '')}${escapeHtml(
-          m.nome
-        )} — Disponível: ${escapeHtml(formatNumber(maxAvail))} ${escapeHtml(
+        ${escapeHtml(m.codigo ? `[${m.codigo}] ` : '')}${escapeHtml(m.nome)}${
+          m.marca ? ` • ${escapeHtml(m.marca)}` : ''
+        } — Disponível: ${escapeHtml(formatNumber(maxAvail))} ${escapeHtml(
           m.unidade || 'un'
         )}
       </option>
@@ -3098,7 +3113,9 @@ function openSaidaFormModal({
 
         inspEyebrow.textContent = `Item #${rowIndex + 1} selecionado`;
         if (mat) {
-          inspTitle.textContent = mat.nome;
+          inspTitle.innerHTML = `<span class="name-with-badge"><span>${escapeHtml(
+            mat.nome
+          )}</span>${renderMarcaInline(mat.marca)}</span>`;
           inspCat.textContent = mat.categoria || 'Geral';
           inspCat.style.display = 'inline-flex';
           const metaChips = [
@@ -3567,9 +3584,12 @@ function renderReadonlyMaterialInspectorHtml(item, idx, catalogMat = null) {
     <div class="material-inspector__head">
       <div>
         <span class="material-inspector__eyebrow">Item #${idx + 1} da Nota</span>
-        <h3 class="material-inspector__title">${escapeHtml(
-          mat.nome || 'Material não identificado'
-        )}</h3>
+        <h3 class="material-inspector__title">
+          <span class="name-with-badge">
+            <span>${escapeHtml(mat.nome || 'Material não identificado')}</span>
+            ${renderMarcaInline(mat.marca)}
+          </span>
+        </h3>
       </div>
       ${mat.categoria ? `<span class="tag">${escapeHtml(mat.categoria)}</span>` : ''}
     </div>
@@ -3758,9 +3778,10 @@ function openNotaSaidaModal(nota) {
                             <td class="mono cell-secondary">${String(idx + 1).padStart(2, '0')}</td>
                             <td class="mono cell-secondary">${escapeHtml(mat.codigo || '—')}</td>
                             <td>
-                              <div class="cell-primary">${escapeHtml(
-                                mat.nome || 'Material removido'
-                              )}</div>
+                              <div class="cell-primary name-with-badge">
+                                <span>${escapeHtml(mat.nome || 'Material removido')}</span>
+                                ${renderMarcaInline(mat.marca)}
+                              </div>
                               ${
                                 hasPhoto || hasObs
                                   ? `<div class="receipt__item-badges">
@@ -4084,11 +4105,12 @@ function openDevolucaoNotaModal(nota) {
                       data-dev-unit="${escapeHtml(unit)}"
                     >
                       <div class="devolucao-row__head">
-                        <div>
+                        <div class="name-with-badge">
                           <span class="mono cell-secondary">#${idx + 1}</span>
                           <strong class="cell-primary">${escapeHtml(
                             mat.nome || 'Material removido'
                           )}</strong>
+                          ${renderMarcaInline(mat.marca)}
                           ${
                             mat.codigo
                               ? `<span class="mono cell-secondary">(${escapeHtml(mat.codigo)})</span>`
@@ -4346,7 +4368,10 @@ function openConfirmarContinuaModal(nota, moveToContinuo = true) {
               const mat = i.material || {};
               return `
                 <li>
-                  <span class="cell-primary">${escapeHtml(mat.nome || 'Material')}</span>
+                  <span class="cell-primary name-with-badge">
+                    <span>${escapeHtml(mat.nome || 'Material')}</span>
+                    ${renderMarcaInline(mat.marca)}
+                  </span>
                   <span class="mono cell-secondary">${escapeHtml(
                     formatNumber(i.quantidade)
                   )} ${escapeHtml(mat.unidade || 'un')}</span>
@@ -4646,7 +4671,7 @@ function openMaterialModal(existing = null, initialTab = 'dados') {
   openModal({
     title: isEdit ? existing.nome : 'Novo Material',
     subtitle: isEdit
-      ? `${existing.categoria || 'Geral'}${existing.codigo ? ` • ${existing.codigo}` : ''} • Saldo atual: ${formatNumber(existing.quantidade_atual)} ${existing.unidade || 'un'}`
+      ? `${existing.marca ? `${existing.marca} • ` : ''}${existing.categoria || 'Geral'}${existing.codigo ? ` • ${existing.codigo}` : ''} • Saldo atual: ${formatNumber(existing.quantidade_atual)} ${existing.unidade || 'un'}`
       : 'Cadastre um novo item no catálogo do almoxarifado.',
     size: 'full',
     bodyHtml: `
@@ -4703,16 +4728,28 @@ function openMaterialModal(existing = null, initialTab = 'dados') {
                     </div>
                   </div>
 
-                  <div class="field">
-                    <label for="mat-nome" class="field__label">Nome do Material *</label>
-                    <input
-                      type="text"
-                      id="mat-nome"
-                      class="input"
-                      placeholder="Ex: Esmerilhadeira Angular 4.1/2"
-                      value="${escapeHtml(existing ? existing.nome : '')}"
-                      required
-                    />
+                  <div class="form-row">
+                    <div class="field">
+                      <label for="mat-nome" class="field__label">Nome do Material *</label>
+                      <input
+                        type="text"
+                        id="mat-nome"
+                        class="input"
+                        placeholder="Ex: Esmerilhadeira Angular 4.1/2"
+                        value="${escapeHtml(existing ? existing.nome : '')}"
+                        required
+                      />
+                    </div>
+                    <div class="field">
+                      <label for="mat-marca" class="field__label">Marca</label>
+                      <input
+                        type="text"
+                        id="mat-marca"
+                        class="input"
+                        placeholder="Ex: Bosch, Makita, Vonder..."
+                        value="${escapeHtml(existing ? existing.marca || '' : '')}"
+                      />
+                    </div>
                   </div>
 
                   <div class="form-row form-row--3">
@@ -5288,6 +5325,7 @@ function openMaterialModal(existing = null, initialTab = 'dados') {
               codigo: modal.querySelector('#mat-codigo').value,
               categoria: modal.querySelector('#mat-categoria').value || 'Geral',
               nome: modal.querySelector('#mat-nome').value,
+              marca: modal.querySelector('#mat-marca').value,
               unidade: modal.querySelector('#mat-unidade').value,
               estoque_minimo: modal.querySelector('#mat-minimo').value,
               estoque_inicial: inicialEl ? inicialEl.value : 0,

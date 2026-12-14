@@ -27,6 +27,7 @@ import {
   toLocalDateTimeInput,
   compareByDateTimeDesc,
   renderStockStatusBadge,
+  renderMarcaInline,
   showToast,
   openModal,
   closeModal,
@@ -67,7 +68,8 @@ function buildEpiNotaPreview(itens) {
     .slice(0, 2)
     .map((i) => {
       const epi = i.epi || {};
-      return `${formatNumber(i.quantidade)} ${epi.unidade || 'un'} ${epi.nome || 'EPI'}`;
+      const nomeComMarca = `${epi.nome || 'EPI'}${epi.marca ? ` • ${epi.marca}` : ''}`;
+      return `${formatNumber(i.quantidade)} ${epi.unidade || 'un'} ${nomeComMarca}`;
     })
     .join(', ');
   const extra = itens.length - 2;
@@ -442,7 +444,7 @@ function renderCatalogoMarkup(state) {
     if (statusFilter === 'zero' && qty > 0) return false;
     if (statusFilter === 'alert' && !(qty <= 0 || (min > 0 && qty <= min))) return false;
     if (!query) return true;
-    return `${e.codigo || ''} ${e.ca || ''} ${e.nome} ${e.tamanho || ''} ${
+    return `${e.codigo || ''} ${e.ca || ''} ${e.nome} ${e.marca || ''} ${e.tamanho || ''} ${
       e.localizacao || ''
     }`
       .toLowerCase()
@@ -471,7 +473,7 @@ function renderCatalogoMarkup(state) {
             type="search"
             id="filter-epi-search"
             class="input input--search"
-            placeholder="Buscar EPI por nome, CA, código, tamanho ou localização..."
+            placeholder="Buscar EPI por nome, marca, CA, código, tamanho ou localização..."
             value="${escapeHtml(state.filters.epiSearch || '')}"
           />
         </div>
@@ -522,7 +524,10 @@ function renderCatalogoMarkup(state) {
                     }
                   </td>
                   <td>
-                    <div class="cell-primary">${escapeHtml(e.nome)}</div>
+                    <div class="cell-primary name-with-badge">
+                      <span>${escapeHtml(e.nome)}</span>
+                      ${renderMarcaInline(e.marca)}
+                    </div>
                     ${
                       e.localizacao
                         ? `<div class="cell-secondary">Local: ${escapeHtml(
@@ -629,9 +634,12 @@ function renderKitsMarkup(state) {
                       epi.id && Number(epi.quantidade_atual) >= Number(i.quantidade);
                     return `
                       <li>
-                        <span class="cell-primary">${escapeHtml(
-                          epi.nome || 'EPI removido'
-                        )}${epi.tamanho ? ` (${escapeHtml(epi.tamanho)})` : ''}</span>
+                        <span class="cell-primary name-with-badge">
+                          <span>${escapeHtml(epi.nome || 'EPI removido')}${
+                      epi.tamanho ? ` (${escapeHtml(epi.tamanho)})` : ''
+                    }</span>
+                          ${renderMarcaInline(epi.marca)}
+                        </span>
                         <span class="mono ${ok ? 'cell-secondary' : 'text-danger'}">
                           ${escapeHtml(formatNumber(i.quantidade))} ${escapeHtml(
                       epi.unidade || 'un'
@@ -681,7 +689,12 @@ function renderEpiSaidasMarkup(state) {
       const kitName = nota.kit_nome || '';
       const obs = nota.observacao || '';
       const itensText = (nota.itens || [])
-        .map((i) => `${(i.epi && i.epi.nome) || ''} ${(i.epi && i.epi.ca) || ''}`)
+        .map(
+          (i) =>
+            `${(i.epi && i.epi.nome) || ''} ${(i.epi && i.epi.marca) || ''} ${
+              (i.epi && i.epi.ca) || ''
+            }`
+        )
         .join(' ');
       return `${formatEpiNotaNumero(nota.numero)} ${funcName} ${funcCargo} ${kitName} ${obs} ${itensText}`
         .toLowerCase()
@@ -829,11 +842,14 @@ function renderEpiSaidasMarkup(state) {
                                       <td class="mono cell-secondary">${escapeHtml(
                                         epi.ca || '—'
                                       )}</td>
-                                      <td class="cell-primary">${escapeHtml(
-                                        epi.nome || 'EPI'
-                                      )}${
+                                      <td class="cell-primary">
+                                        <span class="name-with-badge">
+                                          <span>${escapeHtml(epi.nome || 'EPI')}${
                                     epi.tamanho ? ` (${escapeHtml(epi.tamanho)})` : ''
-                                  }</td>
+                                  }</span>
+                                          ${renderMarcaInline(epi.marca)}
+                                        </span>
+                                      </td>
                                       <td class="mono text-right text-nowrap">
                                         <span class="qty-chip qty-chip--out">-${escapeHtml(
                                           formatNumber(item.quantidade)
@@ -1054,6 +1070,7 @@ function renderGastosMarkup(state) {
     byEpi.set(e.id, {
       id: e.id,
       nome: e.nome,
+      marca: e.marca || '',
       tamanho: e.tamanho || '',
       unidade: e.unidade || 'un',
       valorAtual: Number(e.valor_unitario) || 0,
@@ -1080,6 +1097,7 @@ function renderGastosMarkup(state) {
       bucket = {
         id: ent.epi_id,
         nome: e.nome || 'EPI removido',
+        marca: e.marca || '',
         tamanho: e.tamanho || '',
         unidade: e.unidade || 'un',
         valorAtual: unit,
@@ -1229,6 +1247,7 @@ function renderGastosMarkup(state) {
                   <div class="chart-row__head">
                     <div class="chart-row__name">
                       <span class="cell-primary">${escapeHtml(displayName)}</span>
+                      ${renderMarcaInline(r.marca)}
                       ${
                         isMultiPrice
                           ? `<span class="tag">${r.segments.length} faixas de preço</span>`
@@ -1385,9 +1404,12 @@ function renderGastosMarkup(state) {
                         formatDateTime(ent.data_entrada)
                       )}</td>
                       <td>
-                        <div class="cell-primary">${escapeHtml(
-                          epi.nome || 'EPI removido'
-                        )}${epi.tamanho ? ` (${escapeHtml(epi.tamanho)})` : ''}</div>
+                        <div class="cell-primary name-with-badge">
+                          <span>${escapeHtml(epi.nome || 'EPI removido')}${
+                    epi.tamanho ? ` (${escapeHtml(epi.tamanho)})` : ''
+                  }</span>
+                          ${renderMarcaInline(epi.marca)}
+                        </div>
                         ${
                           epi.ca
                             ? `<div class="cell-secondary mono">${escapeHtml(epi.ca)}</div>`
@@ -1516,7 +1538,7 @@ function openEpiModal(existing, ctx, initialTab = 'dados') {
       ? `${existing.nome}${existing.tamanho ? ` (${existing.tamanho})` : ''}`
       : 'Novo EPI',
     subtitle: isEdit
-      ? `${existing.ca || 'Sem CA'}${existing.codigo ? ` • ${existing.codigo}` : ''} • Saldo atual: ${formatNumber(existing.quantidade_atual)} ${existing.unidade || 'un'}`
+      ? `${existing.marca ? `${existing.marca} • ` : ''}${existing.ca || 'Sem CA'}${existing.codigo ? ` • ${existing.codigo}` : ''} • Saldo atual: ${formatNumber(existing.quantidade_atual)} ${existing.unidade || 'un'}`
       : 'Cadastre um novo equipamento de proteção no catálogo de SMS.',
     size: 'full',
     bodyHtml: `
@@ -1565,12 +1587,18 @@ function openEpiModal(existing, ctx, initialTab = 'dados') {
                     </div>
                   </div>
 
-                  <div class="form-row">
+                  <div class="form-row form-row--3">
                     <div class="field">
                       <label for="epi-nome" class="field__label">Nome do EPI *</label>
                       <input type="text" id="epi-nome" class="input" placeholder="Ex: Capacete de Segurança" value="${escapeHtml(
                         existing ? existing.nome : ''
                       )}" required />
+                    </div>
+                    <div class="field">
+                      <label for="epi-marca" class="field__label">Marca</label>
+                      <input type="text" id="epi-marca" class="input" placeholder="Ex: 3M, Danny, Marluvas" value="${escapeHtml(
+                        existing ? existing.marca || '' : ''
+                      )}" />
                     </div>
                     <div class="field">
                       <label for="epi-tamanho" class="field__label">Tamanho / Modelo</label>
@@ -2139,6 +2167,7 @@ function openEpiModal(existing, ctx, initialTab = 'dados') {
               ca: modal.querySelector('#epi-ca').value,
               codigo: modal.querySelector('#epi-codigo').value,
               nome: modal.querySelector('#epi-nome').value,
+              marca: modal.querySelector('#epi-marca').value,
               tamanho: modal.querySelector('#epi-tamanho').value,
               unidade: modal.querySelector('#epi-unidade').value,
               valor_unitario: modal.querySelector('#epi-valor').value,
@@ -2173,7 +2202,6 @@ function openEntradaEpiModal(preselectedEpiId, ctx) {
     showToast('Cadastre pelo menos um EPI no Catálogo primeiro.', 'warning');
     return;
   }
-
   const preselectedObj = epis.find((e) => e.id === preselectedEpiId) || null;
   const initialUnitPrice =
     preselectedObj && Number(preselectedObj.valor_unitario) > 0
@@ -2197,7 +2225,9 @@ function openEntradaEpiModal(preselectedEpiId, ctx) {
               <option value="${escapeHtml(e.id)}" ${
                   preselectedEpiId === e.id ? 'selected' : ''
                 }>
-                ${escapeHtml(e.nome)}${e.tamanho ? ` (${escapeHtml(e.tamanho)})` : ''} — Saldo: ${escapeHtml(
+                ${escapeHtml(e.nome)}${e.marca ? ` • ${escapeHtml(e.marca)}` : ''}${
+                  e.tamanho ? ` (${escapeHtml(e.tamanho)})` : ''
+                } — Saldo: ${escapeHtml(
                   formatNumber(e.quantidade_atual)
                 )} ${escapeHtml(e.unidade || 'un')}
               </option>
@@ -2430,7 +2460,9 @@ function openEpiKitModal(existing, ctx) {
       .map(
         (e) => `
       <option value="${escapeHtml(e.id)}" ${selectedId === e.id ? 'selected' : ''}>
-        ${escapeHtml(e.nome)}${e.tamanho ? ` (${escapeHtml(e.tamanho)})` : ''} [${escapeHtml(
+        ${escapeHtml(e.nome)}${e.marca ? ` • ${escapeHtml(e.marca)}` : ''}${
+          e.tamanho ? ` (${escapeHtml(e.tamanho)})` : ''
+        } [${escapeHtml(
           e.unidade || 'un'
         )}]
       </option>
@@ -2644,7 +2676,9 @@ function openSaidaEpiFormModal(
       .map(
         (e) => `
       <option value="${escapeHtml(e.id)}" ${selectedId === e.id ? 'selected' : ''}>
-        ${escapeHtml(e.nome)}${e.tamanho ? ` (${escapeHtml(e.tamanho)})` : ''} — Disp.: ${escapeHtml(
+        ${escapeHtml(e.nome)}${e.marca ? ` • ${escapeHtml(e.marca)}` : ''}${
+          e.tamanho ? ` (${escapeHtml(e.tamanho)})` : ''
+        } — Disp.: ${escapeHtml(
           formatNumber(getMax(e.id))
         )} ${escapeHtml(e.unidade || 'un')}
       </option>
@@ -2867,7 +2901,9 @@ function openSaidaEpiFormModal(
 
         inspEyebrow.textContent = `Item #${rowIndex + 1} selecionado`;
         if (epi) {
-          inspTitle.textContent = `${epi.nome}${epi.tamanho ? ` (${epi.tamanho})` : ''}`;
+          inspTitle.innerHTML = `<span class="name-with-badge"><span>${escapeHtml(
+            `${epi.nome}${epi.tamanho ? ` (${epi.tamanho})` : ''}`
+          )}</span>${renderMarcaInline(epi.marca)}</span>`;
           if (epi.ca) {
             inspCa.textContent = epi.ca;
             inspCa.style.display = 'inline-flex';
@@ -3245,7 +3281,12 @@ function renderReadonlyEpiInspectorHtml(item, idx, catalogEpi = null) {
     <div class="material-inspector__head">
       <div>
         <span class="material-inspector__eyebrow">Item #${idx + 1} da Nota</span>
-        <h3 class="material-inspector__title">${escapeHtml(epi.nome || 'EPI')}</h3>
+        <h3 class="material-inspector__title">
+          <span class="name-with-badge">
+            <span>${escapeHtml(epi.nome || 'EPI')}</span>
+            ${renderMarcaInline(epi.marca)}
+          </span>
+        </h3>
       </div>
       ${epi.ca ? `<span class="tag">${escapeHtml(epi.ca)}</span>` : ''}
     </div>
@@ -3381,9 +3422,12 @@ function openNotaEpiModal(nota, ctx) {
                             <td class="mono cell-secondary">${String(idx + 1).padStart(2, '0')}</td>
                             <td class="mono cell-secondary">${escapeHtml(epi.ca || '—')}</td>
                             <td>
-                              <div class="cell-primary">${escapeHtml(epi.nome || 'EPI')}${
+                              <div class="cell-primary name-with-badge">
+                                <span>${escapeHtml(epi.nome || 'EPI')}${
                           epi.tamanho ? ` (${escapeHtml(epi.tamanho)})` : ''
-                        }</div>
+                        }</span>
+                                ${renderMarcaInline(epi.marca)}
+                              </div>
                               ${
                                 hasPhoto || hasObs
                                   ? `<div class="receipt__item-badges">

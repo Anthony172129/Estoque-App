@@ -2425,6 +2425,30 @@ code {
   text-overflow: ellipsis;
 }
 
+/* Marca do material/EPI exibida ao lado do nome do produto */
+.name-with-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.marca-inline {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  padding: 1px 8px;
+  border-radius: 999px;
+  max-width: 200px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Dica sutil de edição com 2 cliques */
 .dblclick-row {
   cursor: pointer;

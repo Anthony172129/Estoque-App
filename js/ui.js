@@ -102,6 +102,14 @@ export function renderStockStatusBadge(material) {
   return `<span class="status-pill status-pill--ok">Normal</span>`;
 }
 
+export function renderMarcaInline(marca) {
+  const clean = marca ? String(marca).trim() : '';
+  if (!clean) return '';
+  return `<span class="marca-inline" title="Marca: ${escapeHtml(clean)}">${escapeHtml(
+    clean
+  )}</span>`;
+}
+
 export function showToast(message, type = 'info') {
   const container = document.getElementById('toast-container');
   if (!container) return;

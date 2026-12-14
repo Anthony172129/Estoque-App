@@ -9,6 +9,7 @@ import {
   formatNumber,
   formatDateTime,
   compareByDateTimeDesc,
+  renderMarcaInline,
 } from './ui.js';
 
 function formatNotaNumero(numero) {
@@ -214,6 +215,7 @@ export function renderRelatorioView(container, { state, onRefresh, onNavigate })
                       title: `Nota ${formatNotaNumero(n.numero)} (${(n.itens || []).length} ${
                         (n.itens || []).length === 1 ? 'item' : 'itens'
                       })`,
+                      marca: null,
                       detail: (n.funcionario && n.funcionario.nome) || '—',
                       signed: n.assinada,
                     })),
@@ -225,6 +227,7 @@ export function renderRelatorioView(container, { state, onRefresh, onNavigate })
                       title: `+${formatNumber(e.quantidade)} ${
                         (e.material && e.material.unidade) || 'un'
                       } ${(e.material && e.material.nome) || 'Material'}`,
+                      marca: (e.material && e.material.marca) || null,
                       detail: e.fornecedor || 'Entrada no estoque',
                     })),
                   ]
@@ -242,7 +245,12 @@ export function renderRelatorioView(container, { state, onRefresh, onNavigate })
                           ${row.kind === 'entrada' ? 'Entrada' : 'Saída'}
                         </span>
                       </td>
-                      <td class="cell-primary">${escapeHtml(row.title)}</td>
+                      <td class="cell-primary">
+                        <span class="name-with-badge">
+                          <span>${escapeHtml(row.title)}</span>
+                          ${renderMarcaInline(row.marca)}
+                        </span>
+                      </td>
                       <td class="cell-secondary">${escapeHtml(row.detail)}</td>
                     </tr>
                   `
