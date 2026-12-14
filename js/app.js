@@ -65,6 +65,7 @@ import {
   formatNumber,
   formatDateTime,
   toLocalDateTimeInput,
+  compareByDateTimeDesc,
   getInitials,
   renderRoleBadge,
   renderStockStatusBadge,
@@ -988,20 +989,24 @@ function renderSaidasView(container, slideDirection = null) {
   const query = state.filters.saidasSearch.trim().toLowerCase();
   const funcFilter = state.filters.saidasFuncionario;
 
-  const filtered = baseList.filter((nota) => {
-    if (funcFilter !== 'all' && nota.funcionario_id !== funcFilter) return false;
-    if (!query) return true;
-    const numStr = formatNotaNumero(nota.numero);
-    const funcName = (nota.funcionario && nota.funcionario.nome) || '';
-    const funcCargo = (nota.funcionario && nota.funcionario.cargo) || '';
-    const obs = `${nota.observacao || ''} ${nota.devolucao_observacao || ''}`;
-    const itensText = (nota.itens || [])
-      .map((i) => `${(i.material && i.material.codigo) || ''} ${(i.material && i.material.nome) || ''}`)
-      .join(' ');
-    return `${numStr} ${nota.numero || ''} ${funcName} ${funcCargo} ${obs} ${itensText}`
-      .toLowerCase()
-      .includes(query);
-  });
+  const filtered = baseList
+    .filter((nota) => {
+      if (funcFilter !== 'all' && nota.funcionario_id !== funcFilter) return false;
+      if (!query) return true;
+      const numStr = formatNotaNumero(nota.numero);
+      const funcName = (nota.funcionario && nota.funcionario.nome) || '';
+      const funcCargo = (nota.funcionario && nota.funcionario.cargo) || '';
+      const obs = `${nota.observacao || ''} ${nota.devolucao_observacao || ''}`;
+      const itensText = (nota.itens || [])
+        .map(
+          (i) => `${(i.material && i.material.codigo) || ''} ${(i.material && i.material.nome) || ''}`
+        )
+        .join(' ');
+      return `${numStr} ${nota.numero || ''} ${funcName} ${funcCargo} ${obs} ${itensText}`
+        .toLowerCase()
+        .includes(query);
+    })
+    .sort((a, b) => compareByDateTimeDesc(a, b, 'data_saida'));
 
   const canDelete = hasPermission(state.user.cargo, 'reverseMovements');
 
@@ -3414,7 +3419,13 @@ function openSaidaFormModal({
         feedback.textContent = '';
 
         const funcionario_id = modal.querySelector('#saida-funcionario').value;
-        const data_saida = modal.querySelector('#saida-data').value;
+        const rawDataSaida = modal.querySelector('#saida-data').value;
+        const data_saida =
+          rawDataSaida === initialDateValue
+            ? isEdit
+              ? existingNota.data_saida
+              : new Date().toISOString()
+            : rawDataSaida;
         const observacao = modal.querySelector('#saida-obs').value;
 
         const rows = Array.from(listEl.querySelectorAll('.saida-item-row'));
@@ -4620,7 +4631,7 @@ function buildMaterialHistoryFromState(materialId) {
       });
   });
 
-  return events.sort((a, b) => new Date(b.data) - new Date(a.data));
+  return events.sort((a, b) => compareByDateTimeDesc(a, b, 'data'));
 }
 
 function openMaterialModal(existing = null, initialTab = 'dados') {

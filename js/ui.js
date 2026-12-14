@@ -55,6 +55,20 @@ export function toLocalDateTimeInput(date = new Date()) {
   )}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+export function compareByDateTimeDesc(a, b, dateField = 'data_saida') {
+  const timeA = new Date((a && (a[dateField] || a.created_at)) || 0).getTime() || 0;
+  const timeB = new Date((b && (b[dateField] || b.created_at)) || 0).getTime() || 0;
+  if (timeB !== timeA) return timeB - timeA;
+
+  const createdA = new Date((a && a.created_at) || 0).getTime() || 0;
+  const createdB = new Date((b && b.created_at) || 0).getTime() || 0;
+  if (createdB !== createdA) return createdB - createdA;
+
+  const numA = Number((a && (a.numero !== undefined ? a.numero : a.nota_numero)) || 0);
+  const numB = Number((b && (b.numero !== undefined ? b.numero : b.nota_numero)) || 0);
+  return numB - numA;
+}
+
 export function getInitials(name) {
   if (!name) return '?';
   const cleaned = String(name).replace(/\([^)]*\)/g, ' ');

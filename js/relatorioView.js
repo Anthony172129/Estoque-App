@@ -4,22 +4,33 @@
 
 import { ICONS } from './icons.js';
 import { hasPermission } from './roles.js';
-import { escapeHtml, formatNumber, formatDateTime } from './ui.js';
+import {
+  escapeHtml,
+  formatNumber,
+  formatDateTime,
+  compareByDateTimeDesc,
+} from './ui.js';
 
 function formatNotaNumero(numero) {
   return `#${String(numero || 0).padStart(4, '0')}`;
 }
 
+function toLocalDateKey(value) {
+  if (!value) return '';
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 export function renderRelatorioView(container, { state, onRefresh, onNavigate }) {
   const notas = state.saidas || [];
   const entradas = (state.movimentacoes || []).filter((m) => m.tipo === 'entrada');
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = toLocalDateKey(new Date());
 
-  const notasHojeList = notas.filter(
-    (n) => (n.data_saida || '').slice(0, 10) === todayStr
-  );
+  const notasHojeList = notas.filter((n) => toLocalDateKey(n.data_saida) === todayStr);
   const entradasHojeList = entradas.filter(
-    (e) => (e.data_movimentacao || '').slice(0, 10) === todayStr
+    (e) => toLocalDateKey(e.data_movimentacao) === todayStr
   );
 
   const totalItensSaidas = notas.reduce(
@@ -37,7 +48,7 @@ export function renderRelatorioView(container, { state, onRefresh, onNavigate })
   const canSeeEpi = hasPermission(state.user.cargo, 'accessEpi');
   const epiSaidas = state.epiSaidas || [];
   const epiSaidasHoje = epiSaidas.filter(
-    (n) => (n.data_saida || '').slice(0, 10) === todayStr
+    (n) => toLocalDateKey(n.data_saida) === todayStr
   ).length;
   const episTotal = (state.epis || []).length;
   const epiKitsTotal = (state.epiKits || []).length;
@@ -197,6 +208,8 @@ export function renderRelatorioView(container, { state, onRefresh, onNavigate })
                   ${[
                     ...notasHojeList.map((n) => ({
                       date: n.data_saida,
+                      created_at: n.created_at,
+                      numero: n.numero,
                       kind: 'saida',
                       title: `Nota ${formatNotaNumero(n.numero)} (${(n.itens || []).length} ${
                         (n.itens || []).length === 1 ? 'item' : 'itens'
@@ -206,6 +219,8 @@ export function renderRelatorioView(container, { state, onRefresh, onNavigate })
                     })),
                     ...entradasHojeList.map((e) => ({
                       date: e.data_movimentacao,
+                      created_at: e.created_at,
+                      numero: 0,
                       kind: 'entrada',
                       title: `+${formatNumber(e.quantidade)} ${
                         (e.material && e.material.unidade) || 'un'
@@ -213,7 +228,7 @@ export function renderRelatorioView(container, { state, onRefresh, onNavigate })
                       detail: e.fornecedor || 'Entrada no estoque',
                     })),
                   ]
-                    .sort((a, b) => new Date(b.date) - new Date(a.date))
+                    .sort((a, b) => compareByDateTimeDesc(a, b, 'date'))
                     .map(
                       (row) => `
                     <tr>

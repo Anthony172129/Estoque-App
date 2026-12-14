@@ -16,6 +16,20 @@ const DEMO_SESSION_KEY = 'estoque_app_demo_session_v1';
 let supabaseClient = null;
 let currentMode = 'unconfigured'; // 'supabase' | 'demo' | 'unconfigured'
 
+function compareByDateTimeDesc(a, b, dateField = 'data_saida') {
+  const timeA = new Date((a && (a[dateField] || a.created_at)) || 0).getTime() || 0;
+  const timeB = new Date((b && (b[dateField] || b.created_at)) || 0).getTime() || 0;
+  if (timeB !== timeA) return timeB - timeA;
+
+  const createdA = new Date((a && a.created_at) || 0).getTime() || 0;
+  const createdB = new Date((b && b.created_at) || 0).getTime() || 0;
+  if (createdB !== createdA) return createdB - createdA;
+
+  const numA = Number((a && (a.numero !== undefined ? a.numero : a.nota_numero)) || 0);
+  const numB = Number((b && (b.numero !== undefined ? b.numero : b.nota_numero)) || 0);
+  return numB - numA;
+}
+
 function translateSupabaseError(error) {
   const msg = (error && error.message) || String(error || 'Erro inesperado.');
   const lower = msg.toLowerCase();
@@ -1244,7 +1258,7 @@ export async function listNotasSaida() {
           legacy: false,
         };
       })
-      .sort((a, b) => new Date(b.data_saida) - new Date(a.data_saida));
+      .sort((a, b) => compareByDateTimeDesc(a, b, 'data_saida'));
 
     return {
       notas,
@@ -1299,6 +1313,8 @@ export async function listNotasSaida() {
       })
     )
     .order('data_saida', { ascending: false })
+    .order('created_at', { ascending: false })
+    .order('numero', { ascending: false })
     .limit(200);
 
   // Fallback suave caso a migração de foto/obs por item ainda não tenha rodado
@@ -1318,6 +1334,8 @@ export async function listNotasSaida() {
         })
       )
       .order('data_saida', { ascending: false })
+      .order('created_at', { ascending: false })
+      .order('numero', { ascending: false })
       .limit(200);
     data = retry0.data;
     error = retry0.error;
@@ -1341,6 +1359,8 @@ export async function listNotasSaida() {
         })
       )
       .order('data_saida', { ascending: false })
+      .order('created_at', { ascending: false })
+      .order('numero', { ascending: false })
       .limit(200);
     data = retry1.data;
     error = retry1.error;
@@ -1361,6 +1381,8 @@ export async function listNotasSaida() {
         })
       )
       .order('data_saida', { ascending: false })
+      .order('created_at', { ascending: false })
+      .order('numero', { ascending: false })
       .limit(200);
     data = retry2.data;
     error = retry2.error;
@@ -1380,26 +1402,28 @@ export async function listNotasSaida() {
     throw new Error(translateSupabaseError(error));
   }
 
-  const notas = (data || []).map((n) => ({
-    ...n,
-    assinada: Boolean(n.assinada),
-    assinada_em: n.assinada_em || null,
-    foto_assinatura_url: n.foto_assinatura_url || null,
-    continua: Boolean(n.continua),
-    continua_em: n.continua_em || null,
-    devolucao_registrada_em: n.devolucao_registrada_em || null,
-    devolucao_observacao: n.devolucao_observacao || null,
-    itens: [...(n.itens || [])]
-      .sort((a, b) => (a.ordem || 0) - (b.ordem || 0))
-      .map((i) => ({
-        ...i,
-        quantidade: Number(i.quantidade),
-        quantidade_devolvida: Number(i.quantidade_devolvida) || 0,
-        observacao: i.observacao || null,
-        foto_url: i.foto_url || null,
-      })),
-    legacy: false,
-  }));
+  const notas = (data || [])
+    .map((n) => ({
+      ...n,
+      assinada: Boolean(n.assinada),
+      assinada_em: n.assinada_em || null,
+      foto_assinatura_url: n.foto_assinatura_url || null,
+      continua: Boolean(n.continua),
+      continua_em: n.continua_em || null,
+      devolucao_registrada_em: n.devolucao_registrada_em || null,
+      devolucao_observacao: n.devolucao_observacao || null,
+      itens: [...(n.itens || [])]
+        .sort((a, b) => (a.ordem || 0) - (b.ordem || 0))
+        .map((i) => ({
+          ...i,
+          quantidade: Number(i.quantidade),
+          quantidade_devolvida: Number(i.quantidade_devolvida) || 0,
+          observacao: i.observacao || null,
+          foto_url: i.foto_url || null,
+        })),
+      legacy: false,
+    }))
+    .sort((a, b) => compareByDateTimeDesc(a, b, 'data_saida'));
 
   return {
     notas,
@@ -2228,7 +2252,7 @@ export async function listEpiBundle() {
             }),
         };
       })
-      .sort((a, b) => new Date(b.data_saida) - new Date(a.data_saida));
+      .sort((a, b) => compareByDateTimeDesc(a, b, 'data_saida'));
 
     return {
       epis,
@@ -2260,6 +2284,7 @@ export async function listEpiBundle() {
       `
       )
       .order('data_entrada', { ascending: false })
+      .order('created_at', { ascending: false })
       .limit(400);
 
   const fetchSaidas = async (withItemFotoObs) =>
@@ -2294,6 +2319,8 @@ export async function listEpiBundle() {
       `
       )
       .order('data_saida', { ascending: false })
+      .order('created_at', { ascending: false })
+      .order('numero', { ascending: false })
       .limit(200);
 
   const [episRes, entradasInitialRes, kitsRes, saidasInitialRes] = await Promise.all([
@@ -2389,20 +2416,22 @@ export async function listEpiBundle() {
       .map((i) => ({ ...i, quantidade: Number(i.quantidade) })),
   }));
 
-  const saidas = (saidasRes.data || []).map((n) => ({
-    ...n,
-    assinada: Boolean(n.assinada),
-    assinada_em: n.assinada_em || null,
-    foto_assinatura_url: n.foto_assinatura_url || null,
-    itens: [...(n.itens || [])]
-      .sort((a, b) => (a.ordem || 0) - (b.ordem || 0))
-      .map((i) => ({
-        ...i,
-        quantidade: Number(i.quantidade),
-        observacao: i.observacao || null,
-        foto_url: i.foto_url || null,
-      })),
-  }));
+  const saidas = (saidasRes.data || [])
+    .map((n) => ({
+      ...n,
+      assinada: Boolean(n.assinada),
+      assinada_em: n.assinada_em || null,
+      foto_assinatura_url: n.foto_assinatura_url || null,
+      itens: [...(n.itens || [])]
+        .sort((a, b) => (a.ordem || 0) - (b.ordem || 0))
+        .map((i) => ({
+          ...i,
+          quantidade: Number(i.quantidade),
+          observacao: i.observacao || null,
+          foto_url: i.foto_url || null,
+        })),
+    }))
+    .sort((a, b) => compareByDateTimeDesc(a, b, 'data_saida'));
 
   return {
     epis,
@@ -3020,7 +3049,7 @@ export async function listMaterialHistory(materialId) {
         });
     });
 
-    return events.sort((a, b) => new Date(b.data) - new Date(a.data));
+    return events.sort((a, b) => compareByDateTimeDesc(a, b, 'data'));
   }
 
   // 1. Entradas (e eventuais saídas legadas) em public.movimentacoes
@@ -3161,7 +3190,7 @@ export async function listMaterialHistory(materialId) {
     });
   }
 
-  return events.sort((a, b) => new Date(b.data) - new Date(a.data));
+  return events.sort((a, b) => compareByDateTimeDesc(a, b, 'data'));
 }
 
 export async function listEpiHistory(epiId) {
@@ -3222,7 +3251,7 @@ export async function listEpiHistory(epiId) {
         });
     });
 
-    return events.sort((a, b) => new Date(b.data) - new Date(a.data));
+    return events.sort((a, b) => compareByDateTimeDesc(a, b, 'data'));
   }
 
   const fetchEntradas = (withExtras) =>
@@ -3340,6 +3369,6 @@ export async function listEpiHistory(epiId) {
     });
   }
 
-  return events.sort((a, b) => new Date(b.data) - new Date(a.data));
+  return events.sort((a, b) => compareByDateTimeDesc(a, b, 'data'));
 }
 

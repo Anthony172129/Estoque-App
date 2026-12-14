@@ -25,6 +25,7 @@ import {
   formatCurrency,
   formatDateTime,
   toLocalDateTimeInput,
+  compareByDateTimeDesc,
   renderStockStatusBadge,
   showToast,
   openModal,
@@ -672,19 +673,21 @@ function renderKitsMarkup(state) {
 
 function renderEpiSaidasMarkup(state) {
   const query = (state.filters.epiSaidasSearch || '').trim().toLowerCase();
-  const filtered = (state.epiSaidas || []).filter((nota) => {
-    if (!query) return true;
-    const funcName = (nota.funcionario && nota.funcionario.nome) || '';
-    const funcCargo = (nota.funcionario && nota.funcionario.cargo) || '';
-    const kitName = nota.kit_nome || '';
-    const obs = nota.observacao || '';
-    const itensText = (nota.itens || [])
-      .map((i) => `${(i.epi && i.epi.nome) || ''} ${(i.epi && i.epi.ca) || ''}`)
-      .join(' ');
-    return `${formatEpiNotaNumero(nota.numero)} ${funcName} ${funcCargo} ${kitName} ${obs} ${itensText}`
-      .toLowerCase()
-      .includes(query);
-  });
+  const filtered = (state.epiSaidas || [])
+    .filter((nota) => {
+      if (!query) return true;
+      const funcName = (nota.funcionario && nota.funcionario.nome) || '';
+      const funcCargo = (nota.funcionario && nota.funcionario.cargo) || '';
+      const kitName = nota.kit_nome || '';
+      const obs = nota.observacao || '';
+      const itensText = (nota.itens || [])
+        .map((i) => `${(i.epi && i.epi.nome) || ''} ${(i.epi && i.epi.ca) || ''}`)
+        .join(' ');
+      return `${formatEpiNotaNumero(nota.numero)} ${funcName} ${funcCargo} ${kitName} ${obs} ${itensText}`
+        .toLowerCase()
+        .includes(query);
+    })
+    .sort((a, b) => compareByDateTimeDesc(a, b, 'data_saida'));
 
   return `
     <div class="panel">
@@ -1496,7 +1499,7 @@ function buildEpiHistoryFromState(epiId, state) {
       });
   });
 
-  return events.sort((a, b) => new Date(b.data) - new Date(a.data));
+  return events.sort((a, b) => compareByDateTimeDesc(a, b, 'data'));
 }
 
 function openEpiModal(existing, ctx, initialTab = 'dados') {
@@ -2653,6 +2656,9 @@ function openSaidaEpiFormModal(
   const kits = state.epiKits || [];
   let chosenKitId = preselectedKit ? preselectedKit.id : null;
   let chosenKitNome = preselectedKit ? preselectedKit.nome : null;
+  const initialDateValue = isEdit
+    ? toLocalDateTimeInput(new Date(existingNota.data_saida))
+    : toLocalDateTimeInput();
 
   openModal({
     title: isEdit
@@ -2687,9 +2693,7 @@ function openSaidaEpiFormModal(
               <div class="field">
                 <label for="es-data" class="field__label">Data / Hora</label>
                 <input type="datetime-local" id="es-data" class="input" value="${escapeHtml(
-                  isEdit
-                    ? toLocalDateTimeInput(new Date(existingNota.data_saida))
-                    : toLocalDateTimeInput()
+                  initialDateValue
                 )}" required />
               </div>
             </div>
@@ -3142,7 +3146,13 @@ function openSaidaEpiFormModal(
         fb.textContent = '';
 
         const funcionario_id = modal.querySelector('#es-func').value;
-        const data_saida = modal.querySelector('#es-data').value;
+        const rawDataSaida = modal.querySelector('#es-data').value;
+        const data_saida =
+          rawDataSaida === initialDateValue
+            ? isEdit
+              ? existingNota.data_saida
+              : new Date().toISOString()
+            : rawDataSaida;
         const observacao = modal.querySelector('#es-obs').value;
         const rawItens = Array.from(listEl.querySelectorAll('.saida-item-row')).map((r) => {
           const meta = rowMeta.get(r.dataset.rowId) || {};
