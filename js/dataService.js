@@ -686,6 +686,7 @@ export async function listMateriais() {
 export async function saveMaterial(payload, id = null) {
   const cleanPayload = {
     codigo: payload.codigo ? payload.codigo.trim().toUpperCase() : null,
+    codigo_barras: payload.codigo_barras ? payload.codigo_barras.trim() : null,
     nome: payload.nome.trim(),
     marca: payload.marca ? payload.marca.trim() : null,
     categoria: payload.categoria ? payload.categoria.trim() : 'Geral',
@@ -755,6 +756,7 @@ export async function saveMaterial(payload, id = null) {
     const next = { ...obj };
     if (errMsg.includes('foto_url')) delete next.foto_url;
     if (errMsg.includes('marca')) delete next.marca;
+    if (errMsg.includes('codigo_barras')) delete next.codigo_barras;
     return next;
   };
 
@@ -766,9 +768,15 @@ export async function saveMaterial(payload, id = null) {
       .eq('id', id)
       .select('*')
       .single();
-    for (let attempt = 0; attempt < 2 && error; attempt += 1) {
+    for (let attempt = 0; attempt < 3 && error; attempt += 1) {
       const msg = String(error.message || '').toLowerCase();
-      if (!msg.includes('foto_url') && !msg.includes('marca')) break;
+      if (
+        !msg.includes('foto_url') &&
+        !msg.includes('marca') &&
+        !msg.includes('codigo_barras')
+      ) {
+        break;
+      }
       payloadToSend = stripUnsupportedMat(payloadToSend, msg);
       const retry = await supabaseClient
         .from('materiais')
@@ -795,9 +803,15 @@ export async function saveMaterial(payload, id = null) {
     .select('*')
     .single();
 
-  for (let attempt = 0; attempt < 2 && error; attempt += 1) {
+  for (let attempt = 0; attempt < 3 && error; attempt += 1) {
     const msg = String(error.message || '').toLowerCase();
-    if (!msg.includes('foto_url') && !msg.includes('marca')) break;
+    if (
+      !msg.includes('foto_url') &&
+      !msg.includes('marca') &&
+      !msg.includes('codigo_barras')
+    ) {
+      break;
+    }
     insertPayload = stripUnsupportedMat(insertPayload, msg);
     const retry = await supabaseClient
       .from('materiais')

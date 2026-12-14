@@ -149,6 +149,12 @@ function bindEnterNextField(modalEl) {
     if (e.key !== 'Enter') return;
     const target = e.target;
     if (!target || typeof target.closest !== 'function') return;
+    if (
+      target.dataset.customEnter === '1' ||
+      target.closest('[data-custom-enter-zone="1"]')
+    ) {
+      return;
+    }
     const form = target.closest('form');
     if (!form) return;
 
@@ -262,16 +268,28 @@ export function openModal({ title, subtitle = '', bodyHtml, size = 'md', onMount
   const closeBtn = overlay.querySelector('#modal-close-btn');
   if (closeBtn) closeBtn.addEventListener('click', () => closeModal());
 
+  let mountCleanup = null;
   activeModalCleanup = () => {
     document.removeEventListener('keydown', handleKeydown);
     overlay.removeEventListener('click', handleOverlayClick);
+    if (typeof mountCleanup === 'function') {
+      try {
+        mountCleanup();
+      } catch {
+        // ignore cleanup errors
+      }
+      mountCleanup = null;
+    }
   };
 
   const modalEl = overlay.querySelector('.modal');
   bindEnterNextField(modalEl);
 
   if (typeof onMount === 'function') {
-    onMount(modalEl);
+    const maybeCleanup = onMount(modalEl);
+    if (typeof maybeCleanup === 'function') {
+      mountCleanup = maybeCleanup;
+    }
   }
 }
 
