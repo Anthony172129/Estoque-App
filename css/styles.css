@@ -5237,6 +5237,84 @@ code {
   }
 }
 
+/* ============================================================================
+   INSTALAÇÃO PWA (PC E CELULAR)
+   ============================================================================ */
+
+.sidenav__item--install {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.sidenav__item--install:hover {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.sidenav__item--install[hidden] {
+  display: none;
+}
+
+.pwa-guide-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pwa-guide-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pwa-guide-card--active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.pwa-guide-card__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.pwa-guide-card__icon {
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-text);
+  flex-shrink: 0;
+}
+
+.pwa-guide-card__icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.pwa-guide-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.pwa-guide-list strong {
+  color: var(--text-primary);
+}
+
 @media print {
   body * {
     visibility: hidden;

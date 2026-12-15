@@ -108,10 +108,13 @@ const state = {
   mobileNavOpen: false,
   loading: false,
 
-  // PWA (App instalável)
-  deferredInstallPrompt: null,
+  // PWA (App instalável — PC e Celular)
+  deferredInstallPrompt: window.__deferredInstallPrompt || null,
   pwaInstalled:
+    Boolean(window.__pwaInstalled) ||
     window.matchMedia('(display-mode: standalone)').matches ||
+    window.matchMedia('(display-mode: window-controls-overlay)').matches ||
+    window.matchMedia('(display-mode: minimal-ui)').matches ||
     Boolean(window.navigator.standalone),
 
   // Dados em memória
@@ -160,21 +163,155 @@ const state = {
 };
 
 // ============================================================================
-// INICIALIZAÇÃO, PWA E ROTEAMENTO
+// INICIALIZAÇÃO, PWA (PC E CELULAR) E ROTEAMENTO
 // ============================================================================
+
+function getDevicePlatform() {
+  const ua = navigator.userAgent || '';
+  if (/iPad|iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
+    return 'ios';
+  }
+  if (/Android/i.test(ua)) {
+    return 'android';
+  }
+  return 'pc';
+}
+
+function isRunningAsInstalledPwa() {
+  return (
+    Boolean(window.__pwaInstalled) ||
+    window.matchMedia('(display-mode: standalone)').matches ||
+    window.matchMedia('(display-mode: window-controls-overlay)').matches ||
+    window.matchMedia('(display-mode: minimal-ui)').matches ||
+    Boolean(window.navigator.standalone)
+  );
+}
+
+function syncSidenavInstallBtn() {
+  const btn = document.getElementById('btn-sidenav-install-pwa');
+  if (!btn) return;
+  const canQuickInstall = !state.pwaInstalled && Boolean(state.deferredInstallPrompt);
+  btn.hidden = !canQuickInstall;
+}
+
+async function triggerPwaInstall(onAfter = null) {
+  const promptEvent = state.deferredInstallPrompt || window.__deferredInstallPrompt;
+  if (!promptEvent) {
+    openPwaInstallGuideModal();
+    return;
+  }
+
+  state.deferredInstallPrompt = promptEvent;
+  try {
+    await promptEvent.prompt();
+    const { outcome } = await promptEvent.userChoice;
+    if (outcome === 'accepted') {
+      state.deferredInstallPrompt = null;
+      window.__deferredInstallPrompt = null;
+      syncSidenavInstallBtn();
+      if (typeof onAfter === 'function') onAfter();
+    }
+  } catch {
+    openPwaInstallGuideModal();
+  }
+}
+
+function openPwaInstallGuideModal() {
+  const platform = getDevicePlatform();
+  openModal({
+    title: 'Como instalar o Estoque-App',
+    subtitle: 'Instale como aplicativo nativo no PC (Windows, Mac ou Linux) ou no celular.',
+    size: 'md',
+    bodyHtml: `
+      <div class="pwa-guide-grid">
+        <div class="pwa-guide-card ${platform === 'pc' ? 'pwa-guide-card--active' : ''}">
+          <div class="pwa-guide-card__head">
+            <span class="pwa-guide-card__icon">${ICONS.monitor}</span>
+            <strong>Computador (PC / Mac / Linux)</strong>
+          </div>
+          <ol class="pwa-guide-list">
+            <li>
+              <strong>Google Chrome / Microsoft Edge / Brave:</strong> clique no ícone de
+              <strong>instalar</strong> (monitor com seta) na extremidade direita da barra de endereço,
+              ou abra o menu <code>⋮</code> → <strong>Salvar e compartilhar</strong> (ou <strong>Aplicativos</strong>) →
+              <strong>Instalar Estoque-App</strong>.
+            </li>
+            <li>
+              <strong>Safari (Mac):</strong> no menu superior, clique em <strong>Arquivo</strong> →
+              <strong>Adicionar ao Dock</strong>.
+            </li>
+          </ol>
+          <p class="cell-secondary">
+            Após instalar, o Estoque-App abre em janela própria e ganha atalho na Área de Trabalho e no Menu Iniciar / Barra de Tarefas.
+          </p>
+        </div>
+
+        <div class="pwa-guide-card ${platform !== 'pc' ? 'pwa-guide-card--active' : ''}">
+          <div class="pwa-guide-card__head">
+            <span class="pwa-guide-card__icon">${ICONS.smartphone}</span>
+            <strong>Celular (Android / iPhone)</strong>
+          </div>
+          <ol class="pwa-guide-list">
+            <li>
+              <strong>Android (Chrome / Samsung Internet):</strong> abra o menu <code>⋮</code> do navegador
+              e toque em <strong>Instalar aplicativo</strong> ou <strong>Adicionar à tela inicial</strong>.
+            </li>
+            <li>
+              <strong>iPhone / iPad (Safari):</strong> toque no botão <strong>Compartilhar</strong>
+              e escolha <strong>Adicionar à Tela de Início</strong>.
+            </li>
+          </ol>
+        </div>
+      </div>
+
+      <div class="modal__footer">
+        <button type="button" class="btn btn--primary" id="pwa-guide-close">Entendi</button>
+      </div>
+    `,
+    onMount(modal) {
+      modal.querySelector('#pwa-guide-close').addEventListener('click', () => closeModal());
+    },
+  });
+}
 
 function initPwaSupport() {
   if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => {
+    const registerSw = () => {
       navigator.serviceWorker.register('./sw.js').catch(() => {
         // Silencioso em ambientes que não suportam SW
       });
+    };
+    if (document.readyState === 'complete') {
+      registerSw();
+    } else {
+      window.addEventListener('load', registerSw);
+    }
+  }
+
+  // Aproveita o evento capturado cedo no index.html (muito comum no PC / Chrome / Edge)
+  if (window.__deferredInstallPrompt && !state.deferredInstallPrompt) {
+    state.deferredInstallPrompt = window.__deferredInstallPrompt;
+  }
+  state.pwaInstalled = isRunningAsInstalledPwa();
+
+  const standaloneMq = window.matchMedia('(display-mode: standalone)');
+  if (typeof standaloneMq.addEventListener === 'function') {
+    standaloneMq.addEventListener('change', (ev) => {
+      if (ev.matches) {
+        state.pwaInstalled = true;
+        state.deferredInstallPrompt = null;
+        window.__deferredInstallPrompt = null;
+        syncSidenavInstallBtn();
+        if (state.user && state.route === 'configuracoes') renderMainView();
+      }
     });
   }
 
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
     state.deferredInstallPrompt = e;
+    window.__deferredInstallPrompt = e;
+    syncSidenavInstallBtn();
     if (state.user && state.route === 'configuracoes') {
       renderMainView();
     }
@@ -182,8 +319,17 @@ function initPwaSupport() {
 
   window.addEventListener('appinstalled', () => {
     state.pwaInstalled = true;
+    window.__pwaInstalled = true;
     state.deferredInstallPrompt = null;
-    showToast('Estoque-App instalado na tela inicial!', 'success');
+    window.__deferredInstallPrompt = null;
+    syncSidenavInstallBtn();
+    const isPc = getDevicePlatform() === 'pc';
+    showToast(
+      isPc
+        ? 'Estoque-App instalado no computador!'
+        : 'Estoque-App instalado na tela inicial!',
+      'success'
+    );
     if (state.user && state.route === 'configuracoes') {
       renderMainView();
     }
@@ -571,6 +717,19 @@ function renderApp() {
         </nav>
 
         <div class="sidenav__footer">
+          <button
+            type="button"
+            class="sidenav__item sidenav__item--install"
+            id="btn-sidenav-install-pwa"
+            data-tooltip="${getDevicePlatform() === 'pc' ? 'Instalar no PC' : 'Instalar App'}"
+            ${!state.pwaInstalled && state.deferredInstallPrompt ? '' : 'hidden'}
+          >
+            <span class="sidenav__icon">${ICONS.download}</span>
+            <span class="sidenav__label">${
+              getDevicePlatform() === 'pc' ? 'Instalar no PC' : 'Instalar App'
+            }</span>
+          </button>
+
           ${renderNavItem('configuracoes', 'Configurações', ICONS.configuracoes)}
 
           <div class="sidenav__divider"></div>
@@ -710,6 +869,15 @@ function bindShellEvents() {
       navigateTo(btn.dataset.route);
     });
   });
+
+  const sidenavInstallBtn = document.getElementById('btn-sidenav-install-pwa');
+  if (sidenavInstallBtn) {
+    sidenavInstallBtn.addEventListener('click', () => {
+      triggerPwaInstall(() => {
+        if (state.route === 'configuracoes') renderMainView();
+      });
+    });
+  }
 
   const logoutBtn = document.getElementById('btn-logout-sidebar');
   if (logoutBtn) {
@@ -2668,47 +2836,68 @@ function renderConfiguracoesView(container) {
           </div>
         </div>
 
-        <!-- Aplicativo Instalável (Celular / PWA) -->
+        <!-- Aplicativo Instalável (PC e Celular / PWA) -->
         <div class="panel panel--padded settings-span-2">
           <div class="section-head">
-            <h2>Aplicativo no Celular (PWA)</h2>
-            <p>Instale o Estoque-App na tela inicial do seu celular para abrir em tela cheia como um app nativo.</p>
+            <h2>Instalar Aplicativo (PC e Celular)</h2>
+            <p>Instale o Estoque-App no computador (Windows, Mac ou Linux) ou no celular para abrir em janela própria com ícone na área de trabalho e tela inicial.</p>
           </div>
-          <div class="pwa-install-box">
-            <div class="pwa-install-box__info">
-              <span class="pwa-install-box__icon">${ICONS.smartphone}</span>
-              <div>
-                <strong>${
-                  state.pwaInstalled
-                    ? 'App instalado neste dispositivo'
-                    : state.deferredInstallPrompt
-                    ? 'Pronto para instalar neste dispositivo'
-                    : 'Adicionar à tela inicial do celular'
-                }</strong>
-                <p class="cell-secondary">
+          ${(() => {
+            const platform = getDevicePlatform();
+            const isPc = platform === 'pc';
+            const deviceIcon = isPc ? ICONS.monitor : ICONS.smartphone;
+            const titleText = state.pwaInstalled
+              ? isPc
+                ? 'App instalado neste computador'
+                : 'App instalado neste dispositivo'
+              : state.deferredInstallPrompt
+              ? isPc
+                ? 'Pronto para instalar neste computador'
+                : 'Pronto para instalar neste celular'
+              : isPc
+              ? 'Instalar no computador (PC / Mac / Linux)'
+              : 'Adicionar à tela inicial do celular';
+            const descText = state.pwaInstalled
+              ? 'Você já está usando o Estoque-App em modo aplicativo (janela própria).'
+              : state.deferredInstallPrompt
+              ? isPc
+                ? 'Clique no botão ao lado para instalar o Estoque-App com ícone na Área de Trabalho e Menu Iniciar.'
+                : 'Toque no botão ao lado para instalar com ícone na tela inicial.'
+              : isPc
+              ? 'No Chrome, Edge ou Brave, clique no ícone de instalar na barra de endereço ou abra o menu ⋮ → "Instalar Estoque-App". No Mac (Safari), use Arquivo → "Adicionar ao Dock".'
+              : 'No Android (Chrome / Samsung Internet), abra o menu ⋮ do navegador e toque em "Instalar aplicativo" ou "Adicionar à tela inicial". No iPhone (Safari), toque em Compartilhar e "Adicionar à Tela de Início".';
+
+            return `
+              <div class="pwa-install-box">
+                <div class="pwa-install-box__info">
+                  <span class="pwa-install-box__icon">${deviceIcon}</span>
+                  <div>
+                    <strong>${titleText}</strong>
+                    <p class="cell-secondary">${descText}</p>
+                  </div>
+                </div>
+                <div class="page-actions">
                   ${
                     state.pwaInstalled
-                      ? 'Você já está usando o Estoque-App em modo aplicativo.'
+                      ? '<span class="status-pill status-pill--ok">Instalado</span>'
                       : state.deferredInstallPrompt
-                      ? 'Toque no botão ao lado para instalar com ícone na tela inicial.'
-                      : 'No Android (Chrome / Samsung Internet), abra o menu ⋮ do navegador e toque em "Instalar aplicativo" ou "Adicionar à tela inicial". No iPhone (Safari), toque em Compartilhar e "Adicionar à Tela de Início".'
+                      ? `
+                        <button type="button" class="btn btn--primary btn--sm" id="btn-install-pwa">
+                          <span class="btn__icon">${ICONS.download}</span>
+                          <span>${isPc ? 'Instalar no PC' : 'Instalar App'}</span>
+                        </button>
+                      `
+                      : `
+                        <button type="button" class="btn btn--secondary btn--sm" id="btn-install-pwa-guide">
+                          <span class="btn__icon">${deviceIcon}</span>
+                          <span>Como instalar</span>
+                        </button>
+                      `
                   }
-                </p>
+                </div>
               </div>
-            </div>
-            ${
-              !state.pwaInstalled && state.deferredInstallPrompt
-                ? `
-              <button type="button" class="btn btn--primary btn--sm" id="btn-install-pwa">
-                <span class="btn__icon">${ICONS.smartphone}</span>
-                <span>Instalar App</span>
-              </button>
-            `
-                : state.pwaInstalled
-                ? '<span class="status-pill status-pill--ok">Instalado</span>'
-                : ''
-            }
-          </div>
+            `;
+          })()}
         </div>
 
         <!-- Conexão Supabase -->
@@ -2795,20 +2984,16 @@ function renderConfiguracoesView(container) {
   });
 
   const installBtn = document.getElementById('btn-install-pwa');
-  if (installBtn && state.deferredInstallPrompt) {
-    installBtn.addEventListener('click', async () => {
-      const promptEvent = state.deferredInstallPrompt;
-      if (!promptEvent) return;
-      promptEvent.prompt();
-      try {
-        const { outcome } = await promptEvent.userChoice;
-        if (outcome === 'accepted') {
-          state.deferredInstallPrompt = null;
-          renderConfiguracoesView(container);
-        }
-      } catch {
-        // Ignora se cancelado
-      }
+  if (installBtn) {
+    installBtn.addEventListener('click', () => {
+      triggerPwaInstall(() => renderConfiguracoesView(container));
+    });
+  }
+
+  const installGuideBtn = document.getElementById('btn-install-pwa-guide');
+  if (installGuideBtn) {
+    installGuideBtn.addEventListener('click', () => {
+      openPwaInstallGuideModal();
     });
   }
 

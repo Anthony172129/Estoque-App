@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#F6F7F9" />
+    <meta name="application-name" content="Estoque-App" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -17,7 +18,7 @@
     <link rel="icon" type="image/png" sizes="192x192" href="./assets/icons/icon-192.png" />
     <link rel="apple-touch-icon" href="./assets/icons/icon-192.png" />
 
-    <!-- Aplica o tema antes da pintura inicial para evitar flash visual -->
+    <!-- Aplica o tema e captura o evento de instalação PWA (PC/Celular) antes dos módulos carregarem -->
     <script>
       (function () {
         var pref = localStorage.getItem('estoque_app_theme') || 'system';
@@ -29,6 +30,17 @@
             : pref;
         document.documentElement.setAttribute('data-theme', resolved);
         document.documentElement.setAttribute('data-theme-pref', pref);
+
+        window.__deferredInstallPrompt = null;
+        window.__pwaInstalled = false;
+        window.addEventListener('beforeinstallprompt', function (e) {
+          e.preventDefault();
+          window.__deferredInstallPrompt = e;
+        });
+        window.addEventListener('appinstalled', function () {
+          window.__pwaInstalled = true;
+          window.__deferredInstallPrompt = null;
+        });
       })();
     </script>
 
