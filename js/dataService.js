@@ -690,6 +690,9 @@ export async function saveMaterial(payload, id = null) {
     nome: payload.nome.trim(),
     marca: payload.marca ? payload.marca.trim() : null,
     categoria: payload.categoria ? payload.categoria.trim() : 'Geral',
+    categoria_id: payload.categoria_id ? String(payload.categoria_id).trim() : null,
+    subcategoria: payload.subcategoria ? payload.subcategoria.trim() : null,
+    subcategoria_id: payload.subcategoria_id ? String(payload.subcategoria_id).trim() : null,
     unidade: payload.unidade ? payload.unidade.trim() : 'un',
     estoque_minimo: Math.max(0, Number(payload.estoque_minimo) || 0),
     localizacao: payload.localizacao ? payload.localizacao.trim() : null,
@@ -752,13 +755,23 @@ export async function saveMaterial(payload, id = null) {
     return newItem;
   }
 
+  const optionalCols = [
+    'foto_url',
+    'marca',
+    'codigo_barras',
+    'categoria_id',
+    'subcategoria_id',
+    'subcategoria',
+  ];
   const stripUnsupportedMat = (obj, errMsg) => {
     const next = { ...obj };
-    if (errMsg.includes('foto_url')) delete next.foto_url;
-    if (errMsg.includes('marca')) delete next.marca;
-    if (errMsg.includes('codigo_barras')) delete next.codigo_barras;
+    optionalCols.forEach((col) => {
+      if (errMsg.includes(col)) delete next[col];
+    });
     return next;
   };
+  const hasUnsupportedColErr = (errMsg) =>
+    optionalCols.some((col) => errMsg.includes(col));
 
   if (id) {
     let payloadToSend = { ...cleanPayload };
@@ -768,15 +781,9 @@ export async function saveMaterial(payload, id = null) {
       .eq('id', id)
       .select('*')
       .single();
-    for (let attempt = 0; attempt < 3 && error; attempt += 1) {
+    for (let attempt = 0; attempt < optionalCols.length && error; attempt += 1) {
       const msg = String(error.message || '').toLowerCase();
-      if (
-        !msg.includes('foto_url') &&
-        !msg.includes('marca') &&
-        !msg.includes('codigo_barras')
-      ) {
-        break;
-      }
+      if (!hasUnsupportedColErr(msg)) break;
       payloadToSend = stripUnsupportedMat(payloadToSend, msg);
       const retry = await supabaseClient
         .from('materiais')
@@ -803,15 +810,9 @@ export async function saveMaterial(payload, id = null) {
     .select('*')
     .single();
 
-  for (let attempt = 0; attempt < 3 && error; attempt += 1) {
+  for (let attempt = 0; attempt < optionalCols.length && error; attempt += 1) {
     const msg = String(error.message || '').toLowerCase();
-    if (
-      !msg.includes('foto_url') &&
-      !msg.includes('marca') &&
-      !msg.includes('codigo_barras')
-    ) {
-      break;
-    }
+    if (!hasUnsupportedColErr(msg)) break;
     insertPayload = stripUnsupportedMat(insertPayload, msg);
     const retry = await supabaseClient
       .from('materiais')
@@ -2565,6 +2566,10 @@ export async function saveEpi(payload, id = null) {
     ca: payload.ca ? payload.ca.trim() : null,
     nome: payload.nome.trim(),
     marca: payload.marca ? payload.marca.trim() : null,
+    categoria: payload.categoria ? payload.categoria.trim() : null,
+    categoria_id: payload.categoria_id ? String(payload.categoria_id).trim() : null,
+    subcategoria: payload.subcategoria ? payload.subcategoria.trim() : null,
+    subcategoria_id: payload.subcategoria_id ? String(payload.subcategoria_id).trim() : null,
     tamanho: payload.tamanho ? payload.tamanho.trim() : null,
     unidade: payload.unidade ? payload.unidade.trim() : 'un',
     valor_unitario: valorUnitario,
@@ -2618,14 +2623,25 @@ export async function saveEpi(payload, id = null) {
     return item;
   }
 
+  const optionalCols = [
+    'foto_url',
+    'valor_unitario',
+    'marca',
+    'codigo_barras',
+    'categoria_id',
+    'subcategoria_id',
+    'subcategoria',
+    'categoria',
+  ];
   const stripUnsupported = (obj, errMsg) => {
     const next = { ...obj };
-    if (errMsg.includes('foto_url')) delete next.foto_url;
-    if (errMsg.includes('valor_unitario')) delete next.valor_unitario;
-    if (errMsg.includes('marca')) delete next.marca;
-    if (errMsg.includes('codigo_barras')) delete next.codigo_barras;
+    optionalCols.forEach((col) => {
+      if (errMsg.includes(col)) delete next[col];
+    });
     return next;
   };
+  const hasUnsupportedColErr = (errMsg) =>
+    optionalCols.some((col) => errMsg.includes(col));
 
   if (id) {
     let payloadToSend = { ...cleanPayload };
@@ -2635,16 +2651,9 @@ export async function saveEpi(payload, id = null) {
       .eq('id', id)
       .select('*')
       .single();
-    for (let attempt = 0; attempt < 4 && error; attempt += 1) {
+    for (let attempt = 0; attempt < optionalCols.length && error; attempt += 1) {
       const msg = String(error.message || '').toLowerCase();
-      if (
-        !msg.includes('valor_unitario') &&
-        !msg.includes('foto_url') &&
-        !msg.includes('marca') &&
-        !msg.includes('codigo_barras')
-      ) {
-        break;
-      }
+      if (!hasUnsupportedColErr(msg)) break;
       payloadToSend = stripUnsupported(payloadToSend, msg);
       const retry = await supabaseClient
         .from('epis')
@@ -2671,16 +2680,9 @@ export async function saveEpi(payload, id = null) {
     .select('*')
     .single();
 
-  for (let attempt = 0; attempt < 4 && error; attempt += 1) {
+  for (let attempt = 0; attempt < optionalCols.length && error; attempt += 1) {
     const msg = String(error.message || '').toLowerCase();
-    if (
-      !msg.includes('valor_unitario') &&
-      !msg.includes('foto_url') &&
-      !msg.includes('marca') &&
-      !msg.includes('codigo_barras')
-    ) {
-      break;
-    }
+    if (!hasUnsupportedColErr(msg)) break;
     insertPayload = stripUnsupported(insertPayload, msg);
     const retry = await supabaseClient
       .from('epis')
@@ -3499,4 +3501,418 @@ export async function listEpiHistory(epiId) {
 
   return events.sort((a, b) => compareByDateTimeDesc(a, b, 'data'));
 }
+
+// ============================================================================
+// CATEGORIAS E SUBCATEGORIAS (MATERIAIS E EPIS)
+// ============================================================================
+
+function ensureDemoCategoriasStructures(db) {
+  let changed = false;
+  if (!Array.isArray(db.categorias)) {
+    const matCatNames = Array.from(
+      new Set(
+        (db.materiais || [])
+          .map((m) => (m.categoria || '').trim())
+          .filter(Boolean)
+      )
+    );
+    const seedMat = matCatNames.length > 0 ? matCatNames : ['Ferramenta', 'Material'];
+    db.categorias = [
+      ...seedMat.map((nome) => ({
+        id: generateId(),
+        escopo: 'material',
+        nome,
+        created_at: new Date().toISOString(),
+      })),
+      {
+        id: generateId(),
+        escopo: 'epi',
+        nome: 'Proteção Individual',
+        created_at: new Date().toISOString(),
+      },
+    ];
+    changed = true;
+  }
+  if (!Array.isArray(db.subcategorias)) {
+    db.subcategorias = [];
+    changed = true;
+  }
+  if (changed) saveDemoDb(db);
+  return db;
+}
+
+function isMissingTableError(err) {
+  if (!err) return false;
+  const code = String(err.code || '').toUpperCase();
+  const msg = String(err.message || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('could not find the table') ||
+    msg.includes('does not exist') ||
+    msg.includes('schema cache')
+  );
+}
+
+function buildNestedCategorias(cats = [], subs = []) {
+  const subsByCat = new Map();
+  (subs || []).forEach((s) => {
+    if (!subsByCat.has(s.categoria_id)) subsByCat.set(s.categoria_id, []);
+    subsByCat.get(s.categoria_id).push(s);
+  });
+  return (cats || [])
+    .map((c) => ({
+      ...c,
+      subcategorias: (subsByCat.get(c.id) || []).sort((a, b) =>
+        String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR')
+      ),
+    }))
+    .sort((a, b) => String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR'));
+}
+
+export async function listCategoriasBundle() {
+  if (currentMode === 'demo') {
+    const db = ensureDemoCategoriasStructures(loadDemoDb());
+    return {
+      categorias: buildNestedCategorias(db.categorias, db.subcategorias),
+      schemaReady: true,
+    };
+  }
+
+  const [catRes, subRes] = await Promise.all([
+    supabaseClient.from('categorias').select('*').order('nome', { ascending: true }),
+    supabaseClient.from('subcategorias').select('*').order('nome', { ascending: true }),
+  ]);
+
+  if (catRes.error || subRes.error) {
+    const err = catRes.error || subRes.error;
+    if (isMissingTableError(err)) {
+      return { categorias: [], schemaReady: false };
+    }
+    throw new Error(translateSupabaseError(err));
+  }
+
+  return {
+    categorias: buildNestedCategorias(catRes.data || [], subRes.data || []),
+    schemaReady: true,
+  };
+}
+
+export async function saveCategoria({ escopo, nome, pendingSubcategorias = [] }, id = null) {
+  const cleanEscopo = escopo === 'epi' ? 'epi' : 'material';
+  const cleanNome = String(nome || '').trim();
+  if (!cleanNome) throw new Error('Informe o nome da categoria.');
+
+  if (currentMode === 'demo') {
+    const db = ensureDemoCategoriasStructures(loadDemoDb());
+    const dup = db.categorias.find(
+      (c) =>
+        c.escopo === cleanEscopo &&
+        c.id !== id &&
+        String(c.nome || '').trim().toLowerCase() === cleanNome.toLowerCase()
+    );
+    if (dup) throw new Error('Já existe uma categoria com este nome.');
+
+    let saved;
+    if (id) {
+      const idx = db.categorias.findIndex((c) => c.id === id);
+      if (idx === -1) throw new Error('Categoria não encontrada.');
+      db.categorias[idx] = { ...db.categorias[idx], nome: cleanNome };
+      saved = db.categorias[idx];
+      // Atualiza texto de categoria nos itens vinculados
+      const targetList = cleanEscopo === 'epi' ? db.epis || [] : db.materiais || [];
+      targetList.forEach((item) => {
+        if (item.categoria_id === id) {
+          item.categoria = cleanNome;
+        }
+      });
+    } else {
+      saved = {
+        id: generateId(),
+        escopo: cleanEscopo,
+        nome: cleanNome,
+        created_at: new Date().toISOString(),
+      };
+      db.categorias.push(saved);
+    }
+
+    if (Array.isArray(pendingSubcategorias) && pendingSubcategorias.length > 0) {
+      pendingSubcategorias.forEach((subName) => {
+        const cleanSub = String(subName || '').trim();
+        if (!cleanSub) return;
+        const exists = db.subcategorias.some(
+          (s) =>
+            s.categoria_id === saved.id &&
+            String(s.nome || '').trim().toLowerCase() === cleanSub.toLowerCase()
+        );
+        if (!exists) {
+          db.subcategorias.push({
+            id: generateId(),
+            categoria_id: saved.id,
+            nome: cleanSub,
+            created_at: new Date().toISOString(),
+          });
+        }
+      });
+    }
+
+    saveDemoDb(db);
+    return saved;
+  }
+
+  let saved;
+  if (id) {
+    const { data, error } = await supabaseClient
+      .from('categorias')
+      .update({ nome: cleanNome })
+      .eq('id', id)
+      .select('*')
+      .single();
+    if (error) {
+      if (error.code === '23505') {
+        throw new Error('Já existe uma categoria com este nome.');
+      }
+      throw new Error(translateSupabaseError(error));
+    }
+    saved = data;
+
+    // Sincroniza texto `categoria` nos itens vinculados (ignora erro se coluna não existir)
+    const table = cleanEscopo === 'epi' ? 'epis' : 'materiais';
+    try {
+      await supabaseClient
+        .from(table)
+        .update({ categoria: cleanNome })
+        .eq('categoria_id', id);
+    } catch {
+      // ignora
+    }
+  } else {
+    const user = await getCurrentUser();
+    const { data, error } = await supabaseClient
+      .from('categorias')
+      .insert({
+        escopo: cleanEscopo,
+        nome: cleanNome,
+        created_by: user ? user.id : null,
+      })
+      .select('*')
+      .single();
+    if (error) {
+      if (isMissingTableError(error)) {
+        throw new Error(
+          'Execute o SQL supabase/migration_categorias_subcategorias.sql no Supabase antes de cadastrar categorias.'
+        );
+      }
+      if (error.code === '23505') {
+        throw new Error('Já existe uma categoria com este nome.');
+      }
+      throw new Error(translateSupabaseError(error));
+    }
+    saved = data;
+  }
+
+  // Insere subcategorias pendentes criadas junto com a nova categoria
+  if (Array.isArray(pendingSubcategorias) && pendingSubcategorias.length > 0 && saved && saved.id) {
+    const user = await getCurrentUser();
+    const seen = new Set();
+    const rows = [];
+    pendingSubcategorias.forEach((subName) => {
+      const cleanSub = String(subName || '').trim();
+      const key = cleanSub.toLowerCase();
+      if (cleanSub && !seen.has(key)) {
+        seen.add(key);
+        rows.push({
+          categoria_id: saved.id,
+          nome: cleanSub,
+          created_by: user ? user.id : null,
+        });
+      }
+    });
+    if (rows.length > 0) {
+      const { error: subErr } = await supabaseClient.from('subcategorias').insert(rows);
+      if (subErr && subErr.code !== '23505') {
+        throw new Error(translateSupabaseError(subErr));
+      }
+    }
+  }
+
+  return saved;
+}
+
+export async function deleteCategoria(categoriaId, escopo = 'material') {
+  if (!categoriaId) throw new Error('Categoria inválida.');
+  const cleanEscopo = escopo === 'epi' ? 'epi' : 'material';
+
+  if (currentMode === 'demo') {
+    const db = ensureDemoCategoriasStructures(loadDemoDb());
+    const cat = db.categorias.find((c) => c.id === categoriaId);
+    db.categorias = db.categorias.filter((c) => c.id !== categoriaId);
+    db.subcategorias = db.subcategorias.filter((s) => s.categoria_id !== categoriaId);
+    const targetList = cleanEscopo === 'epi' ? db.epis || [] : db.materiais || [];
+    targetList.forEach((item) => {
+      if (
+        item.categoria_id === categoriaId ||
+        (cat &&
+          item.categoria &&
+          String(item.categoria).trim().toLowerCase() ===
+            String(cat.nome).trim().toLowerCase())
+      ) {
+        item.categoria_id = null;
+        item.subcategoria_id = null;
+        item.subcategoria = null;
+        item.categoria = cleanEscopo === 'material' ? 'Geral' : null;
+      }
+    });
+    saveDemoDb(db);
+    return;
+  }
+
+  // Limpa texto de categoria/subcategoria nos itens vinculados antes de remover
+  const table = cleanEscopo === 'epi' ? 'epis' : 'materiais';
+  try {
+    await supabaseClient
+      .from(table)
+      .update({
+        categoria_id: null,
+        subcategoria_id: null,
+        subcategoria: null,
+        categoria: cleanEscopo === 'material' ? 'Geral' : null,
+      })
+      .eq('categoria_id', categoriaId);
+  } catch {
+    // ignora caso colunas ainda não existam
+  }
+
+  const { error } = await supabaseClient
+    .from('categorias')
+    .delete()
+    .eq('id', categoriaId);
+  if (error) throw new Error(translateSupabaseError(error));
+}
+
+export async function saveSubcategoria({ categoria_id, nome, escopo = 'material' }, id = null) {
+  const cleanNome = String(nome || '').trim();
+  if (!categoria_id) throw new Error('Selecione a categoria.');
+  if (!cleanNome) throw new Error('Informe o nome da subcategoria.');
+  const cleanEscopo = escopo === 'epi' ? 'epi' : 'material';
+
+  if (currentMode === 'demo') {
+    const db = ensureDemoCategoriasStructures(loadDemoDb());
+    const dup = db.subcategorias.find(
+      (s) =>
+        s.categoria_id === categoria_id &&
+        s.id !== id &&
+        String(s.nome || '').trim().toLowerCase() === cleanNome.toLowerCase()
+    );
+    if (dup) throw new Error('Já existe uma subcategoria com este nome nesta categoria.');
+
+    if (id) {
+      const idx = db.subcategorias.findIndex((s) => s.id === id);
+      if (idx === -1) throw new Error('Subcategoria não encontrada.');
+      db.subcategorias[idx] = { ...db.subcategorias[idx], nome: cleanNome };
+      const targetList = cleanEscopo === 'epi' ? db.epis || [] : db.materiais || [];
+      targetList.forEach((item) => {
+        if (item.subcategoria_id === id) {
+          item.subcategoria = cleanNome;
+        }
+      });
+      saveDemoDb(db);
+      return db.subcategorias[idx];
+    }
+
+    const created = {
+      id: generateId(),
+      categoria_id,
+      nome: cleanNome,
+      created_at: new Date().toISOString(),
+    };
+    db.subcategorias.push(created);
+    saveDemoDb(db);
+    return created;
+  }
+
+  if (id) {
+    const { data, error } = await supabaseClient
+      .from('subcategorias')
+      .update({ nome: cleanNome })
+      .eq('id', id)
+      .select('*')
+      .single();
+    if (error) {
+      if (error.code === '23505') {
+        throw new Error('Já existe uma subcategoria com este nome nesta categoria.');
+      }
+      throw new Error(translateSupabaseError(error));
+    }
+    const table = cleanEscopo === 'epi' ? 'epis' : 'materiais';
+    try {
+      await supabaseClient
+        .from(table)
+        .update({ subcategoria: cleanNome })
+        .eq('subcategoria_id', id);
+    } catch {
+      // ignora
+    }
+    return data;
+  }
+
+  const user = await getCurrentUser();
+  const { data, error } = await supabaseClient
+    .from('subcategorias')
+    .insert({
+      categoria_id,
+      nome: cleanNome,
+      created_by: user ? user.id : null,
+    })
+    .select('*')
+    .single();
+  if (error) {
+    if (isMissingTableError(error)) {
+      throw new Error(
+        'Execute o SQL supabase/migration_categorias_subcategorias.sql no Supabase antes de cadastrar subcategorias.'
+      );
+    }
+    if (error.code === '23505') {
+      throw new Error('Já existe uma subcategoria com este nome nesta categoria.');
+    }
+    throw new Error(translateSupabaseError(error));
+  }
+  return data;
+}
+
+export async function deleteSubcategoria(subcategoriaId, escopo = 'material') {
+  if (!subcategoriaId) throw new Error('Subcategoria inválida.');
+  const cleanEscopo = escopo === 'epi' ? 'epi' : 'material';
+
+  if (currentMode === 'demo') {
+    const db = ensureDemoCategoriasStructures(loadDemoDb());
+    db.subcategorias = db.subcategorias.filter((s) => s.id !== subcategoriaId);
+    const targetList = cleanEscopo === 'epi' ? db.epis || [] : db.materiais || [];
+    targetList.forEach((item) => {
+      if (item.subcategoria_id === subcategoriaId) {
+        item.subcategoria_id = null;
+        item.subcategoria = null;
+      }
+    });
+    saveDemoDb(db);
+    return;
+  }
+
+  const table = cleanEscopo === 'epi' ? 'epis' : 'materiais';
+  try {
+    await supabaseClient
+      .from(table)
+      .update({ subcategoria_id: null, subcategoria: null })
+      .eq('subcategoria_id', subcategoriaId);
+  } catch {
+    // ignora
+  }
+
+  const { error } = await supabaseClient
+    .from('subcategorias')
+    .delete()
+    .eq('id', subcategoriaId);
+  if (error) throw new Error(translateSupabaseError(error));
+}
+
 

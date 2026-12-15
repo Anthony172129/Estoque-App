@@ -4,13 +4,14 @@
  * quando online e oferecer fallback do cache quando offline.
  */
 
-const CACHE_NAME = 'estoque-app-v1';
+const CACHE_NAME = 'estoque-app-v2';
 const APP_SHELL = [
   './',
   './index.html',
   './manifest.webmanifest',
   './css/styles.css',
   './js/app.js',
+  './js/categoriasUi.js',
   './js/config.js',
   './js/dataService.js',
   './js/epiView.js',

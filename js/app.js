@@ -57,9 +57,21 @@ import {
   atualizarAssinaturaNota,
   listEpiBundle,
   listMaterialHistory,
+  listCategoriasBundle,
 } from './dataService.js';
 import { renderEpiView, handleEpiShortcut } from './epiView.js';
 import { renderRelatorioView } from './relatorioView.js';
+import {
+  getCategoriasByEscopo,
+  resolveItemCategoria,
+  resolveItemSubcategoria,
+  filterItemsByCategoria,
+  renderCategoriaSubcategoriaCell,
+  renderCategorySidebarMarkup,
+  bindCategorySidebarEvents,
+  renderCategoriaSubcategoriaFieldsMarkup,
+  bindCategoriaSubcategoriaFields,
+} from './categoriasUi.js';
 import {
   escapeHtml,
   normalizeSearchText,
@@ -79,6 +91,8 @@ import {
   openPhotosLightboxModal,
   bindSwipeTabs,
   applyTabSlideAnimation,
+  openRowActionMenu,
+  closeRowActionMenu,
 } from './ui.js';
 
 const SIDENAV_EXPANDED_KEY = 'estoque_app_sidenav_expanded';
@@ -118,6 +132,12 @@ const state = {
   epiPrecosFotosReady: true,
   epiItemFotoObsReady: true,
   expandedEpiNotaIds: new Set(),
+  categorias: [],
+  categoriasSchemaReady: true,
+  expandedMaterialCatIds: new Set(),
+  expandedEpiCatIds: new Set(),
+  selectedMaterialId: null,
+  selectedEpiId: null,
   profiles: [],
 
   // Filtros
@@ -126,11 +146,15 @@ const state = {
     saidasFuncionario: 'all',
     estoqueSearch: '',
     estoqueStatus: 'all',
+    estoqueCategoriaId: 'all',
+    estoqueSubcategoriaId: null,
     entradasSearch: '',
     funcionariosSearch: '',
     funcionariosStatus: 'active',
     epiSearch: '',
     epiStatus: 'all',
+    epiCategoriaId: 'all',
+    epiSubcategoriaId: null,
     epiSaidasSearch: '',
   },
 };
@@ -197,6 +221,7 @@ function syncSideNavDom() {
 }
 
 function navigateTo(route) {
+  closeRowActionMenu();
   state.route = route;
   state.mobileNavOpen = false;
   if (window.location.hash !== `#${route}`) {
@@ -220,10 +245,99 @@ function navigateTo(route) {
   renderApp();
 }
 
+function isEditableKeyboardTarget(target) {
+  if (!target || typeof target !== 'object') return false;
+  const tag = String(target.tagName || '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return Boolean(target.isContentEditable);
+}
+
+function moveSelectedTableRow(selector, attrName, currentId, delta) {
+  const rows = Array.from(document.querySelectorAll(selector));
+  if (rows.length === 0) return null;
+  let idx = rows.findIndex((r) => r.getAttribute(attrName) === currentId);
+  if (idx === -1) {
+    idx = delta > 0 ? 0 : rows.length - 1;
+  } else {
+    idx = Math.max(0, Math.min(rows.length - 1, idx + delta));
+  }
+  const nextRow = rows[idx];
+  const nextId = nextRow.getAttribute(attrName);
+  rows.forEach((r) => r.classList.toggle('is-selected', r === nextRow));
+  nextRow.scrollIntoView({ block: 'nearest' });
+  return nextId;
+}
+
 function initKeyboardShortcuts() {
   document.addEventListener('keydown', (e) => {
     if (!state.user) return;
     if (e.ctrlKey || e.altKey || e.metaKey) return;
+
+    // Navegação por setas entre linhas selecionadas no catálogo (quando fora de inputs/modais)
+    if (
+      (e.key === 'ArrowDown' || e.key === 'ArrowUp') &&
+      !isModalOpen() &&
+      !isEditableKeyboardTarget(e.target)
+    ) {
+      const delta = e.key === 'ArrowDown' ? 1 : -1;
+      if (state.route === 'estoque' && state.estoqueSubTab === 'materiais') {
+        const nextId = moveSelectedTableRow(
+          'tr[data-material-row]',
+          'data-material-row',
+          state.selectedMaterialId,
+          delta
+        );
+        if (nextId) {
+          e.preventDefault();
+          state.selectedMaterialId = nextId;
+        }
+        return;
+      }
+      if (state.route === 'epi' && state.epiSubTab === 'catalogo') {
+        const nextId = moveSelectedTableRow(
+          'tr[data-epi-row]',
+          'data-epi-row',
+          state.selectedEpiId,
+          delta
+        );
+        if (nextId) {
+          e.preventDefault();
+          state.selectedEpiId = nextId;
+        }
+        return;
+      }
+    }
+
+    // Tecla Delete / Del: aciona Excluir (sempre com confirmação) no item selecionado
+    if (e.key === 'Delete') {
+      if (isModalOpen() || isEditableKeyboardTarget(e.target)) return;
+      if (state.route === 'estoque' && state.estoqueSubTab === 'materiais') {
+        const mat = state.materiais.find((m) => m.id === state.selectedMaterialId);
+        if (!mat) {
+          showToast('Selecione um item da lista para excluir com Delete.', 'info');
+          return;
+        }
+        e.preventDefault();
+        closeRowActionMenu();
+        if (!hasPermission(state.user.cargo, 'deleteRecords')) {
+          showToast('Seu cargo não tem permissão para excluir materiais.', 'warning');
+          return;
+        }
+        handleDeleteMaterial(mat);
+        return;
+      }
+      if (state.route === 'epi' && hasPermission(state.user.cargo, 'accessEpi')) {
+        e.preventDefault();
+        closeRowActionMenu();
+        handleEpiShortcut('Delete', {
+          state,
+          onRefresh: (silent = false) => refreshDataAndRender(silent),
+        });
+        return;
+      }
+      return;
+    }
+
     if (e.key !== 'F2' && e.key !== 'F3') return;
 
     e.preventDefault();
@@ -231,20 +345,34 @@ function initKeyboardShortcuts() {
     if (isModalOpen()) {
       const activeSaidaModal = document.querySelector('#modal-overlay .modal[data-f2-submit="1"]');
       if (activeSaidaModal) {
-        // No formulário de Saída, F2 finaliza a nota (tratado pelo próprio modal)
+        // Nos formulários PDV (Saída/Entrada), F2 finaliza (tratado pelo próprio modal)
         return;
       }
-      closeModal();
+      if (e.key === 'F2') {
+        closeModal();
+      }
       return;
     }
+
+    closeRowActionMenu();
 
     switch (state.route) {
       case 'saidas':
         if (e.key === 'F2') openMovimentacaoModal('saida');
         break;
       case 'estoque':
-        if (e.key === 'F2') openMaterialModal();
-        else if (e.key === 'F3') openMovimentacaoModal('entrada');
+        if (e.key === 'F2') {
+          openMaterialModal();
+        } else if (e.key === 'F3') {
+          if (state.estoqueSubTab === 'materiais') {
+            const mat = state.materiais.find((m) => m.id === state.selectedMaterialId);
+            if (mat) {
+              openMaterialModal(mat);
+            } else {
+              showToast('Selecione um material da lista para editar com F3.', 'info');
+            }
+          }
+        }
         break;
       case 'funcionarios':
         if (e.key === 'F2') openFuncionarioModal();
@@ -323,25 +451,33 @@ async function loadAllData() {
   state.loading = true;
   try {
     const canSeeEpi = state.user && hasPermission(state.user.cargo, 'accessEpi');
-    const [materiais, funcionarios, movimentacoes, notasResult, profiles, epiBundle] =
-      await Promise.all([
-        listMateriais(),
-        listFuncionarios(),
-        listMovimentacoes('entrada'),
-        listNotasSaida(),
-        listProfiles(),
-        canSeeEpi
-          ? listEpiBundle()
-          : Promise.resolve({
-              epis: [],
-              entradas: [],
-              kits: [],
-              saidas: [],
-              schemaReady: true,
-              precosFotosReady: true,
-              itemFotoObsReady: true,
-            }),
-      ]);
+    const [
+      materiais,
+      funcionarios,
+      movimentacoes,
+      notasResult,
+      profiles,
+      epiBundle,
+      catBundle,
+    ] = await Promise.all([
+      listMateriais(),
+      listFuncionarios(),
+      listMovimentacoes('entrada'),
+      listNotasSaida(),
+      listProfiles(),
+      canSeeEpi
+        ? listEpiBundle()
+        : Promise.resolve({
+            epis: [],
+            entradas: [],
+            kits: [],
+            saidas: [],
+            schemaReady: true,
+            precosFotosReady: true,
+            itemFotoObsReady: true,
+          }),
+      listCategoriasBundle(),
+    ]);
     state.materiais = materiais;
     state.funcionarios = funcionarios;
     state.movimentacoes = movimentacoes;
@@ -358,6 +494,8 @@ async function loadAllData() {
     state.epiSchemaReady = epiBundle.schemaReady !== false;
     state.epiPrecosFotosReady = epiBundle.precosFotosReady !== false;
     state.epiItemFotoObsReady = epiBundle.itemFotoObsReady !== false;
+    state.categorias = catBundle.categorias || [];
+    state.categoriasSchemaReady = catBundle.schemaReady !== false;
 
     // Atualiza o perfil atual caso o cargo tenha mudado no banco
     if (state.user) {
@@ -599,7 +737,13 @@ async function handleLogout() {
     state.epiKits = [];
     state.epiSaidas = [];
     state.expandedEpiNotaIds.clear();
+    state.categorias = [];
+    state.expandedMaterialCatIds.clear();
+    state.expandedEpiCatIds.clear();
+    state.selectedMaterialId = null;
+    state.selectedEpiId = null;
     state.profiles = [];
+    closeRowActionMenu();
     showToast('Você saiu da sua conta.', 'info');
     renderApp();
   } catch (err) {
@@ -610,6 +754,12 @@ async function handleLogout() {
 function renderMainView() {
   const container = document.getElementById('main-content');
   if (!container) return;
+
+  closeRowActionMenu();
+  const isWideCatalog =
+    (state.route === 'estoque' && state.estoqueSubTab === 'materiais') ||
+    (state.route === 'epi' && state.epiSubTab === 'catalogo');
+  container.classList.toggle('main-content--wide', isWideCatalog);
 
   switch (state.route) {
     case 'saidas':
@@ -1586,12 +1736,16 @@ function renderSaidasView(container, slideDirection = null) {
 // ============================================================================
 
 function renderEstoqueView(container, slideDirection = null) {
+  closeRowActionMenu();
   const estoqueTabs = ['materiais', 'entradas'];
   const activeEstoqueTab = estoqueTabs.includes(state.estoqueSubTab)
     ? state.estoqueSubTab
     : 'materiais';
   const isMateriaisTab = activeEstoqueTab === 'materiais';
+  container.classList.toggle('main-content--wide', isMateriaisTab);
+
   const entradas = state.movimentacoes.filter((m) => m.tipo === 'entrada');
+  const materialCats = getCategoriasByEscopo(state, 'material');
 
   const totalItens = state.materiais.length;
   const totalAlertas = state.materiais.filter(
@@ -1600,6 +1754,20 @@ function renderEstoqueView(container, slideDirection = null) {
       (Number(m.estoque_minimo) > 0 &&
         Number(m.quantidade_atual) <= Number(m.estoque_minimo))
   ).length;
+
+  const panelActionsHtml = `
+    <div class="panel-actions-bar">
+      <button type="button" class="btn btn--secondary" id="btn-novo-material">
+        <span class="btn__icon">${ICONS.plus}</span>
+        <span>Novo Material</span>
+        <kbd class="kbd-hint hide-sm">F2</kbd>
+      </button>
+      <button type="button" class="btn btn--success" id="btn-nova-entrada">
+        <span class="btn__icon">${ICONS.arrowDownLeft}</span>
+        <span>Registrar Entrada</span>
+      </button>
+    </div>
+  `;
 
   container.innerHTML = `
     <section class="page">
@@ -1637,33 +1805,42 @@ function renderEstoqueView(container, slideDirection = null) {
         }
       </div>
 
-      <div class="panel" id="estoque-panel-body">
-        <div class="panel-actions-bar">
-          <button type="button" class="btn btn--secondary" id="btn-novo-material">
-            <span class="btn__icon">${ICONS.plus}</span>
-            <span>Novo Material</span>
-            <kbd class="kbd-hint hide-sm">F2</kbd>
-          </button>
-          <button type="button" class="btn btn--success" id="btn-nova-entrada">
-            <span class="btn__icon">${ICONS.arrowDownLeft}</span>
-            <span>Registrar Entrada</span>
-            <kbd class="kbd-hint hide-sm">F3</kbd>
-          </button>
-        </div>
+      <div id="estoque-tab-host">
         ${
           isMateriaisTab
-            ? renderMateriaisTableMarkup()
-            : renderEntradasTableMarkup(entradas)
+            ? `
+          <div class="catalog-with-sidebar">
+            ${renderCategorySidebarMarkup({
+              escopo: 'material',
+              categorias: materialCats,
+              items: state.materiais,
+              activeCategoriaId: state.filters.estoqueCategoriaId || 'all',
+              activeSubcategoriaId: state.filters.estoqueSubcategoriaId || null,
+              expandedCategoryIds: state.expandedMaterialCatIds,
+              schemaReady: state.categoriasSchemaReady,
+            })}
+            <div class="panel catalog-with-sidebar__main" id="estoque-panel-body">
+              ${panelActionsHtml}
+              ${renderMateriaisTableMarkup(materialCats)}
+            </div>
+          </div>
+        `
+            : `
+          <div class="panel" id="estoque-panel-body">
+            ${panelActionsHtml}
+            ${renderEntradasTableMarkup(entradas)}
+          </div>
+        `
         }
       </div>
     </section>
   `;
 
-  const estoquePanel = document.getElementById('estoque-panel-body');
+  const estoqueHost = document.getElementById('estoque-tab-host');
   if (slideDirection) {
-    applyTabSlideAnimation(estoquePanel, slideDirection);
+    applyTabSlideAnimation(estoqueHost, slideDirection);
   }
-  bindSwipeTabs(estoquePanel, {
+  bindSwipeTabs(estoqueHost, {
     tabs: estoqueTabs,
     currentTab: activeEstoqueTab,
     onChangeTab: (nextTab, dir) => {
@@ -1691,6 +1868,28 @@ function renderEstoqueView(container, slideDirection = null) {
   });
 
   if (isMateriaisTab) {
+    bindCategorySidebarEvents(container, {
+      escopo: 'material',
+      state,
+      expandedCategoryIds: state.expandedMaterialCatIds,
+      onFilterChange: (catId, subId, skipRender = false) => {
+        state.filters.estoqueCategoriaId = catId || 'all';
+        state.filters.estoqueSubcategoriaId = subId || null;
+        if (!skipRender) renderEstoqueView(container);
+      },
+      onRerender: () => renderEstoqueView(container),
+      onRefresh: (silent = false) => refreshDataAndRender(silent),
+    });
+
+    const clearCatBtn = document.getElementById('btn-clear-estoque-cat-filter');
+    if (clearCatBtn) {
+      clearCatBtn.addEventListener('click', () => {
+        state.filters.estoqueCategoriaId = 'all';
+        state.filters.estoqueSubcategoriaId = null;
+        renderEstoqueView(container);
+      });
+    }
+
     const search = document.getElementById('filter-estoque-search');
     search.addEventListener('input', (e) => {
       state.filters.estoqueSearch = e.target.value;
@@ -1707,31 +1906,54 @@ function renderEstoqueView(container, slideDirection = null) {
       renderEstoqueView(container);
     });
 
-    container.querySelectorAll('[data-quick-entrada]').forEach((btn) => {
-      btn.addEventListener('click', () =>
-        openMovimentacaoModal('entrada', btn.dataset.quickEntrada)
-      );
-    });
-    container.querySelectorAll('[data-quick-saida]').forEach((btn) => {
-      btn.addEventListener('click', () =>
-        openMovimentacaoModal('saida', btn.dataset.quickSaida)
-      );
-    });
-    container.querySelectorAll('[data-edit-material]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const mat = state.materiais.find((m) => m.id === btn.dataset.editMaterial);
-        if (mat) openMaterialModal(mat);
+    const canDelete = hasPermission(state.user.cargo, 'deleteRecords');
+    const selectRow = (matId) => {
+      state.selectedMaterialId = matId;
+      container.querySelectorAll('tr[data-material-row]').forEach((r) => {
+        r.classList.toggle('is-selected', r.dataset.materialRow === matId);
       });
-    });
-    container.querySelectorAll('[data-delete-material]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const mat = state.materiais.find((m) => m.id === btn.dataset.deleteMaterial);
-        if (mat) handleDeleteMaterial(mat);
+    };
+
+    // Botão 3 pontos vertical (Configurações do Item — apenas Editar e Excluir)
+    container.querySelectorAll('[data-material-menu]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const matId = btn.dataset.materialMenu;
+        const mat = state.materiais.find((m) => m.id === matId);
+        if (!mat) return;
+        selectRow(mat.id);
+        openRowActionMenu({
+          anchorEl: btn,
+          items: [
+            {
+              label: 'Editar',
+              icon: ICONS.edit,
+              shortcut: 'F3',
+              onClick: () => openMaterialModal(mat),
+            },
+            ...(canDelete
+              ? [
+                  { divider: true },
+                  {
+                    label: 'Excluir',
+                    icon: ICONS.trash,
+                    shortcut: 'Del',
+                    danger: true,
+                    onClick: () => handleDeleteMaterial(mat),
+                  },
+                ]
+              : []),
+          ],
+        });
       });
     });
 
-    // 2 cliques na linha do material abre modo de edição
+    // Clique simples seleciona a linha (para F3 editar / Delete excluir) e 2 cliques abre edição
     container.querySelectorAll('tr[data-material-row]').forEach((row) => {
+      row.addEventListener('click', (e) => {
+        if (e.target && e.target.closest('button, a, input, select')) return;
+        selectRow(row.dataset.materialRow);
+      });
       bindDoubleClickEdit(row, () => {
         const mat = state.materiais.find((m) => m.id === row.dataset.materialRow);
         if (mat) openMaterialModal(mat);
@@ -1770,26 +1992,66 @@ function renderEstoqueView(container, slideDirection = null) {
   }
 }
 
-function renderMateriaisTableMarkup() {
-  const query = state.filters.estoqueSearch.trim().toLowerCase();
+function renderMateriaisTableMarkup(materialCats = []) {
+  const query = normalizeSearchText(state.filters.estoqueSearch || '');
   const statusFilter = state.filters.estoqueStatus;
-  const canDelete = hasPermission(state.user.cargo, 'deleteRecords');
+  const activeCatId = state.filters.estoqueCategoriaId || 'all';
+  const activeSubId = state.filters.estoqueSubcategoriaId || null;
 
-  const filtered = state.materiais.filter((m) => {
+  const byCat = filterItemsByCategoria(
+    state.materiais,
+    materialCats,
+    activeCatId,
+    activeSubId
+  );
+
+  const filtered = byCat.filter((m) => {
     const qty = Number(m.quantidade_atual) || 0;
     const min = Number(m.estoque_minimo) || 0;
     if (statusFilter === 'low' && !(qty > 0 && min > 0 && qty <= min)) return false;
     if (statusFilter === 'zero' && qty > 0) return false;
     if (statusFilter === 'alert' && !(qty <= 0 || (min > 0 && qty <= min))) return false;
     if (!query) return true;
-    return `${m.codigo || ''} ${m.codigo_barras || ''} ${m.nome} ${m.marca || ''} ${
-      m.categoria || ''
-    } ${m.localizacao || ''}`
-      .toLowerCase()
-      .includes(query);
+    const resolvedCat = resolveItemCategoria(m, materialCats);
+    const resolvedSub = resolveItemSubcategoria(m, materialCats);
+    return normalizeSearchText(
+      `${m.codigo || ''} ${m.codigo_barras || ''} ${m.nome} ${m.marca || ''} ${
+        (resolvedCat && resolvedCat.nome) || m.categoria || ''
+      } ${(resolvedSub && resolvedSub.nome) || m.subcategoria || ''} ${m.localizacao || ''}`
+    ).includes(query);
   });
 
+  // Chip de categoria/subcategoria ativa (se filtrado)
+  let activeCatLabel = '';
+  if (activeCatId === 'uncategorized') {
+    activeCatLabel = 'Sem categoria';
+  } else if (activeCatId && activeCatId !== 'all') {
+    const cat = materialCats.find((c) => c.id === activeCatId);
+    if (cat) {
+      const sub = activeSubId
+        ? (cat.subcategorias || []).find((s) => s.id === activeSubId)
+        : null;
+      activeCatLabel = sub ? `${cat.nome} › ${sub.nome}` : cat.nome;
+    }
+  }
+
   return `
+    ${
+      activeCatLabel
+        ? `
+      <div class="cat-active-bar">
+        <span class="cat-active-bar__pill">
+          <span class="cat-active-bar__icon">${ICONS.folder}</span>
+          <span>Filtro: <strong>${escapeHtml(activeCatLabel)}</strong></span>
+          <button type="button" class="cat-active-bar__clear" id="btn-clear-estoque-cat-filter" title="Mostrar todos os itens" aria-label="Limpar filtro de categoria">
+            ${ICONS.close}
+          </button>
+        </span>
+      </div>
+    `
+        : ''
+    }
+
     <div class="toolbar">
       <div class="search-box">
         <span class="search-box__icon">${ICONS.search}</span>
@@ -1840,9 +2102,11 @@ function renderMateriaisTableMarkup() {
             ${filtered
               .map(
                 (m) => `
-              <tr class="dblclick-row" data-material-row="${escapeHtml(
-                m.id
-              )}" title="Dê 2 cliques para editar">
+              <tr class="dblclick-row ${
+                state.selectedMaterialId === m.id ? 'is-selected' : ''
+              }" data-material-row="${escapeHtml(
+                  m.id
+                )}" title="Clique para selecionar (F3 editar / Del excluir) ou 2 cliques para editar">
                 <td class="mono text-nowrap">${escapeHtml(m.codigo || '—')}</td>
                 <td>
                   <div class="cell-primary name-with-badge">
@@ -1857,7 +2121,7 @@ function renderMateriaisTableMarkup() {
                       : ''
                   }
                 </td>
-                <td><span class="tag">${escapeHtml(m.categoria || 'Geral')}</span></td>
+                <td>${renderCategoriaSubcategoriaCell(m, materialCats, 'Geral')}</td>
                 <td class="mono text-nowrap">
                   <strong>${escapeHtml(formatNumber(m.quantidade_atual))}</strong>
                   <span class="unit-label">${escapeHtml(m.unidade || 'un')}</span>
@@ -1870,45 +2134,15 @@ function renderMateriaisTableMarkup() {
                   <div class="row-actions">
                     <button
                       type="button"
-                      class="btn btn--xs btn--soft-success"
-                      data-quick-entrada="${escapeHtml(m.id)}"
-                      title="Registrar entrada deste material"
+                      class="icon-btn item-more-btn"
+                      data-material-menu="${escapeHtml(m.id)}"
+                      title="Configurações do item"
+                      aria-label="Configurações do item ${escapeHtml(m.nome)}"
+                      aria-haspopup="menu"
+                      aria-expanded="false"
                     >
-                      + Entrada
+                      ${ICONS.moreVertical}
                     </button>
-                    <button
-                      type="button"
-                      class="btn btn--xs btn--soft-neutral"
-                      data-quick-saida="${escapeHtml(m.id)}"
-                      title="Registrar saída deste material"
-                      ${Number(m.quantidade_atual) <= 0 ? 'disabled' : ''}
-                    >
-                      Saída
-                    </button>
-                    <button
-                      type="button"
-                      class="icon-btn"
-                      data-edit-material="${escapeHtml(m.id)}"
-                      title="Editar cadastro do material"
-                      aria-label="Editar material"
-                    >
-                      ${ICONS.edit}
-                    </button>
-                    ${
-                      canDelete
-                        ? `
-                      <button
-                        type="button"
-                        class="icon-btn icon-btn--danger"
-                        data-delete-material="${escapeHtml(m.id)}"
-                        title="Apagar material do estoque"
-                        aria-label="Apagar material"
-                      >
-                        ${ICONS.trash}
-                      </button>
-                    `
-                        : ''
-                    }
                   </div>
                 </td>
               </tr>
@@ -6657,11 +6891,24 @@ function openMaterialModal(existing = null, initialTab = 'dados') {
   let activeTab = matTabs.includes(initialTab) ? initialTab : 'dados';
   let historyFilter = 'all'; // 'all' | 'entrada' | 'saida'
   let historyEvents = isEdit ? buildMaterialHistoryFromState(existing.id) : [];
+  const materialCats = getCategoriasByEscopo(state, 'material');
+  const prefillCatObj =
+    !isEdit &&
+    state.filters.estoqueCategoriaId &&
+    state.filters.estoqueCategoriaId !== 'all' &&
+    state.filters.estoqueCategoriaId !== 'uncategorized'
+      ? {
+          categoria_id: state.filters.estoqueCategoriaId,
+          subcategoria_id: state.filters.estoqueSubcategoriaId || null,
+        }
+      : null;
 
   openModal({
     title: isEdit ? existing.nome : 'Novo Material',
     subtitle: isEdit
-      ? `${existing.marca ? `${existing.marca} • ` : ''}${existing.categoria || 'Geral'}${existing.codigo ? ` • ${existing.codigo}` : ''} • Saldo atual: ${formatNumber(existing.quantidade_atual)} ${existing.unidade || 'un'}`
+      ? `${existing.marca ? `${existing.marca} • ` : ''}${existing.categoria || 'Geral'}${
+          existing.subcategoria ? ` › ${existing.subcategoria}` : ''
+        }${existing.codigo ? ` • ${existing.codigo}` : ''} • Saldo atual: ${formatNumber(existing.quantidade_atual)} ${existing.unidade || 'un'}`
       : 'Cadastre um novo item no catálogo do almoxarifado.',
     size: 'full',
     bodyHtml: `
@@ -6695,7 +6942,7 @@ function openMaterialModal(existing = null, initialTab = 'dados') {
             <form id="mat-form" class="form-stack modal-tab-form">
               <div class="catalog-form-grid">
                 <div class="form-stack">
-                  <div class="form-row form-row--3">
+                  <div class="form-row">
                     <div class="field">
                       <label for="mat-codigo" class="field__label">Código Interno / SKU</label>
                       <input
@@ -6714,16 +6961,6 @@ function openMaterialModal(existing = null, initialTab = 'dados') {
                         class="input mono"
                         placeholder="Ex: 7891234567890"
                         value="${escapeHtml(existing ? existing.codigo_barras || '' : '')}"
-                      />
-                    </div>
-                    <div class="field">
-                      <label for="mat-categoria" class="field__label">Categoria</label>
-                      <input
-                        type="text"
-                        id="mat-categoria"
-                        class="input"
-                        placeholder="Ex: Ferramenta, Material, Elétrica"
-                        value="${escapeHtml(existing ? existing.categoria || 'Geral' : '')}"
                       />
                     </div>
                   </div>
@@ -6751,6 +6988,12 @@ function openMaterialModal(existing = null, initialTab = 'dados') {
                       />
                     </div>
                   </div>
+
+                  ${renderCategoriaSubcategoriaFieldsMarkup({
+                    prefix: 'mat',
+                    categorias: materialCats,
+                    existing: existing || prefillCatObj,
+                  })}
 
                   <div class="form-row form-row--3">
                     <div class="field">
@@ -7291,6 +7534,11 @@ function openMaterialModal(existing = null, initialTab = 'dados') {
         renderPhotoStage();
       });
 
+      const readCategoriaFields = bindCategoriaSubcategoriaFields(modal, {
+        prefix: 'mat',
+        categorias: materialCats,
+      });
+
       modal.querySelector('#mat-cancel').addEventListener('click', () => {
         isMounted = false;
         if (pendingPreviewUrl) URL.revokeObjectURL(pendingPreviewUrl);
@@ -7320,11 +7568,15 @@ function openMaterialModal(existing = null, initialTab = 'dados') {
           submit.textContent = 'Salvando...';
           const inicialEl = modal.querySelector('#mat-inicial');
           const qtdAtualEl = modal.querySelector('#mat-qtd-atual');
+          const catData = readCategoriaFields('Geral');
           await saveMaterial(
             {
               codigo: modal.querySelector('#mat-codigo').value,
               codigo_barras: modal.querySelector('#mat-codigo-barras').value,
-              categoria: modal.querySelector('#mat-categoria').value || 'Geral',
+              categoria: catData.categoria || 'Geral',
+              categoria_id: catData.categoria_id,
+              subcategoria: catData.subcategoria,
+              subcategoria_id: catData.subcategoria_id,
               nome: modal.querySelector('#mat-nome').value,
               marca: modal.querySelector('#mat-marca').value,
               unidade: modal.querySelector('#mat-unidade').value,
@@ -7379,7 +7631,9 @@ function handleDeleteMaterial(material) {
       </div>
     `,
     onMount(modal) {
-      modal.querySelector('#mat-del-cancel').addEventListener('click', () => closeModal());
+      const cancelBtn = modal.querySelector('#mat-del-cancel');
+      cancelBtn.addEventListener('click', () => closeModal());
+      setTimeout(() => cancelBtn.focus(), 40);
       modal.querySelector('#mat-del-confirm').addEventListener('click', async () => {
         const btn = modal.querySelector('#mat-del-confirm');
         const feedback = modal.querySelector('#mat-del-feedback');

@@ -36,12 +36,26 @@ import {
   openPhotosLightboxModal,
   bindSwipeTabs,
   applyTabSlideAnimation,
+  openRowActionMenu,
+  closeRowActionMenu,
 } from './ui.js';
+import {
+  getCategoriasByEscopo,
+  resolveItemCategoria,
+  resolveItemSubcategoria,
+  filterItemsByCategoria,
+  renderCategoriaSubcategoriaCell,
+  renderCategorySidebarMarkup,
+  bindCategorySidebarEvents,
+  renderCategoriaSubcategoriaFieldsMarkup,
+  bindCategoriaSubcategoriaFields,
+} from './categoriasUi.js';
 
 const EPI_TABS = ['catalogo', 'kits', 'saidas', 'gastos'];
 
 export function handleEpiShortcut(key, ctx) {
-  const activeTab = (ctx && ctx.state && ctx.state.epiSubTab) || 'catalogo';
+  const state = (ctx && ctx.state) || {};
+  const activeTab = state.epiSubTab || 'catalogo';
   if (key === 'F2') {
     if (activeTab === 'kits') {
       openEpiKitModal(null, ctx);
@@ -53,8 +67,28 @@ export function handleEpiShortcut(key, ctx) {
     return true;
   }
   if (key === 'F3') {
-    openEntradaEpiModal('', ctx);
-    return true;
+    if (activeTab === 'catalogo') {
+      const epi = (state.epis || []).find((e) => e.id === state.selectedEpiId);
+      if (epi) {
+        openEpiModal(epi, ctx);
+      } else {
+        showToast('Selecione um EPI da lista para editar com F3.', 'info');
+      }
+      return true;
+    }
+    return false;
+  }
+  if (key === 'Delete') {
+    if (activeTab === 'catalogo') {
+      const epi = (state.epis || []).find((e) => e.id === state.selectedEpiId);
+      if (epi) {
+        handleDeleteEpi(epi, ctx);
+      } else {
+        showToast('Selecione um EPI da lista para excluir com Delete.', 'info');
+      }
+      return true;
+    }
+    return false;
   }
   return false;
 }
@@ -78,8 +112,11 @@ function buildEpiNotaPreview(itens) {
 }
 
 export function renderEpiView(container, ctx, slideDirection = null) {
+  closeRowActionMenu();
   const { state, onRefresh } = ctx;
   const activeTab = state.epiSubTab || 'catalogo'; // 'catalogo' | 'kits' | 'saidas' | 'gastos'
+  container.classList.toggle('main-content--wide', activeTab === 'catalogo');
+
   const epis = state.epis || [];
   const entradas = state.epiEntradas || [];
   const kits = state.epiKits || [];
@@ -99,7 +136,6 @@ export function renderEpiView(container, ctx, slideDirection = null) {
       <button type="button" class="btn btn--success" id="btn-gastos-entrada-epi">
         <span class="btn__icon">${ICONS.arrowDownLeft}</span>
         <span>Registrar Entrada</span>
-        <kbd class="kbd-hint hide-sm">F3</kbd>
       </button>
       <button type="button" class="btn btn--secondary" id="btn-refresh-epi-gastos">
         <span class="btn__icon">${ICONS.refresh}</span>
@@ -232,6 +268,30 @@ export function renderEpiView(container, ctx, slideDirection = null) {
   });
 
   if (activeTab === 'catalogo') {
+    if (!state.expandedEpiCatIds) state.expandedEpiCatIds = new Set();
+
+    bindCategorySidebarEvents(container, {
+      escopo: 'epi',
+      state,
+      expandedCategoryIds: state.expandedEpiCatIds,
+      onFilterChange: (catId, subId, skipRender = false) => {
+        state.filters.epiCategoriaId = catId || 'all';
+        state.filters.epiSubcategoriaId = subId || null;
+        if (!skipRender) renderEpiView(container, ctx);
+      },
+      onRerender: () => renderEpiView(container, ctx),
+      onRefresh: (silent = false) => onRefresh(silent),
+    });
+
+    const clearCatBtn = document.getElementById('btn-clear-epi-cat-filter');
+    if (clearCatBtn) {
+      clearCatBtn.addEventListener('click', () => {
+        state.filters.epiCategoriaId = 'all';
+        state.filters.epiSubcategoriaId = null;
+        renderEpiView(container, ctx);
+      });
+    }
+
     document
       .getElementById('btn-novo-epi')
       .addEventListener('click', () => openEpiModal(null, ctx));
@@ -260,31 +320,49 @@ export function renderEpiView(container, ctx, slideDirection = null) {
       });
     }
 
-    container.querySelectorAll('[data-epi-entrada]').forEach((btn) => {
-      btn.addEventListener('click', () =>
-        openEntradaEpiModal(btn.dataset.epiEntrada, ctx)
-      );
-    });
-    container.querySelectorAll('[data-epi-saida]').forEach((btn) => {
-      btn.addEventListener('click', () =>
-        openSaidaEpiFormModal({ preselectedEpiId: btn.dataset.epiSaida }, ctx)
-      );
-    });
-    container.querySelectorAll('[data-epi-edit]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const epi = (state.epis || []).find((e) => e.id === btn.dataset.epiEdit);
-        if (epi) openEpiModal(epi, ctx);
+    const selectEpiRow = (epiId) => {
+      state.selectedEpiId = epiId;
+      container.querySelectorAll('tr[data-epi-row]').forEach((r) => {
+        r.classList.toggle('is-selected', r.dataset.epiRow === epiId);
       });
-    });
-    container.querySelectorAll('[data-epi-delete]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const epi = (state.epis || []).find((e) => e.id === btn.dataset.epiDelete);
-        if (epi) handleDeleteEpi(epi, ctx);
+    };
+
+    // Botão 3 pontos vertical (Configurações do Item — apenas Editar e Excluir)
+    container.querySelectorAll('[data-epi-menu]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const epiId = btn.dataset.epiMenu;
+        const epi = (state.epis || []).find((it) => it.id === epiId);
+        if (!epi) return;
+        selectEpiRow(epi.id);
+        openRowActionMenu({
+          anchorEl: btn,
+          items: [
+            {
+              label: 'Editar',
+              icon: ICONS.edit,
+              shortcut: 'F3',
+              onClick: () => openEpiModal(epi, ctx),
+            },
+            { divider: true },
+            {
+              label: 'Excluir',
+              icon: ICONS.trash,
+              shortcut: 'Del',
+              danger: true,
+              onClick: () => handleDeleteEpi(epi, ctx),
+            },
+          ],
+        });
       });
     });
 
-    // 2 cliques na linha do EPI abre o modo de edição
+    // Clique simples seleciona a linha (F3 editar / Delete excluir) e 2 cliques abre edição
     container.querySelectorAll('tr[data-epi-row]').forEach((row) => {
+      row.addEventListener('click', (e) => {
+        if (e.target && e.target.closest('button, a, input, select')) return;
+        selectEpiRow(row.dataset.epiRow);
+      });
       bindDoubleClickEdit(row, () => {
         const epi = (state.epis || []).find((e) => e.id === row.dataset.epiRow);
         if (epi) openEpiModal(epi, ctx);
@@ -436,145 +514,207 @@ export function renderEpiView(container, ctx, slideDirection = null) {
 // ============================================================================
 
 function renderCatalogoMarkup(state) {
-  const query = (state.filters.epiSearch || '').trim().toLowerCase();
+  const epiCats = getCategoriasByEscopo(state, 'epi');
+  const query = normalizeSearchText(state.filters.epiSearch || '');
   const statusFilter = state.filters.epiStatus || 'all';
-  const filtered = (state.epis || []).filter((e) => {
+  const activeCatId = state.filters.epiCategoriaId || 'all';
+  const activeSubId = state.filters.epiSubcategoriaId || null;
+
+  const byCat = filterItemsByCategoria(
+    state.epis || [],
+    epiCats,
+    activeCatId,
+    activeSubId
+  );
+
+  const filtered = byCat.filter((e) => {
     const qty = Number(e.quantidade_atual) || 0;
     const min = Number(e.estoque_minimo) || 0;
     if (statusFilter === 'low' && !(qty > 0 && min > 0 && qty <= min)) return false;
     if (statusFilter === 'zero' && qty > 0) return false;
     if (statusFilter === 'alert' && !(qty <= 0 || (min > 0 && qty <= min))) return false;
     if (!query) return true;
-    return `${e.codigo || ''} ${e.codigo_barras || ''} ${e.ca || ''} ${e.nome} ${
-      e.marca || ''
-    } ${e.tamanho || ''} ${e.localizacao || ''}`
-      .toLowerCase()
-      .includes(query);
+    const resolvedCat = resolveItemCategoria(e, epiCats);
+    const resolvedSub = resolveItemSubcategoria(e, epiCats);
+    return normalizeSearchText(
+      `${e.codigo || ''} ${e.codigo_barras || ''} ${e.ca || ''} ${e.nome} ${
+        e.marca || ''
+      } ${(resolvedCat && resolvedCat.nome) || e.categoria || ''} ${
+        (resolvedSub && resolvedSub.nome) || e.subcategoria || ''
+      } ${e.tamanho || ''} ${e.localizacao || ''}`
+    ).includes(query);
   });
 
+  let activeCatLabel = '';
+  if (activeCatId === 'uncategorized') {
+    activeCatLabel = 'Sem categoria';
+  } else if (activeCatId && activeCatId !== 'all') {
+    const cat = epiCats.find((c) => c.id === activeCatId);
+    if (cat) {
+      const sub = activeSubId
+        ? (cat.subcategorias || []).find((s) => s.id === activeSubId)
+        : null;
+      activeCatLabel = sub ? `${cat.nome} › ${sub.nome}` : cat.nome;
+    }
+  }
+
   return `
-    <div class="panel">
-      <div class="panel-actions-bar">
-        <button type="button" class="btn btn--secondary" id="btn-novo-epi">
-          <span class="btn__icon">${ICONS.plus}</span>
-          <span>Novo EPI</span>
-          <kbd class="kbd-hint hide-sm">F2</kbd>
-        </button>
-        <button type="button" class="btn btn--success" id="btn-entrada-epi">
-          <span class="btn__icon">${ICONS.arrowDownLeft}</span>
-          <span>Registrar Entrada</span>
-          <kbd class="kbd-hint hide-sm">F3</kbd>
-        </button>
-      </div>
+    <div class="catalog-with-sidebar">
+      ${renderCategorySidebarMarkup({
+        escopo: 'epi',
+        categorias: epiCats,
+        items: state.epis || [],
+        activeCategoriaId: activeCatId,
+        activeSubcategoriaId: activeSubId,
+        expandedCategoryIds: state.expandedEpiCatIds || new Set(),
+        schemaReady: state.categoriasSchemaReady !== false,
+      })}
 
-      <div class="toolbar">
-        <div class="search-box">
-          <span class="search-box__icon">${ICONS.search}</span>
-          <input
-            type="search"
-            id="filter-epi-search"
-            class="input input--search"
-            placeholder="Buscar EPI por nome, marca, CA, código ou código de barras..."
-            value="${escapeHtml(state.filters.epiSearch || '')}"
-          />
+      <div class="panel catalog-with-sidebar__main">
+        <div class="panel-actions-bar">
+          <button type="button" class="btn btn--secondary" id="btn-novo-epi">
+            <span class="btn__icon">${ICONS.plus}</span>
+            <span>Novo EPI</span>
+            <kbd class="kbd-hint hide-sm">F2</kbd>
+          </button>
+          <button type="button" class="btn btn--success" id="btn-entrada-epi">
+            <span class="btn__icon">${ICONS.arrowDownLeft}</span>
+            <span>Registrar Entrada</span>
+          </button>
         </div>
-        <select id="filter-epi-status" class="input select-compact" aria-label="Filtrar situação">
-          <option value="all" ${statusFilter === 'all' ? 'selected' : ''}>Todas as situações</option>
-          <option value="alert" ${statusFilter === 'alert' ? 'selected' : ''}>Em alerta</option>
-          <option value="low" ${statusFilter === 'low' ? 'selected' : ''}>Estoque baixo</option>
-          <option value="zero" ${statusFilter === 'zero' ? 'selected' : ''}>Zerados</option>
-        </select>
-      </div>
 
-      ${
-        filtered.length === 0
-          ? `
-        <div class="empty-state">
-          <div class="empty-state__icon">${ICONS.epi}</div>
-          <h3>Nenhum EPI cadastrado</h3>
-          <p>Clique em "Novo EPI" para registrar os equipamentos de proteção disponíveis no almoxarifado.</p>
+        ${
+          activeCatLabel
+            ? `
+          <div class="cat-active-bar">
+            <span class="cat-active-bar__pill">
+              <span class="cat-active-bar__icon">${ICONS.folder}</span>
+              <span>Filtro: <strong>${escapeHtml(activeCatLabel)}</strong></span>
+              <button type="button" class="cat-active-bar__clear" id="btn-clear-epi-cat-filter" title="Mostrar todos os itens" aria-label="Limpar filtro de categoria">
+                ${ICONS.close}
+              </button>
+            </span>
+          </div>
+        `
+            : ''
+        }
+
+        <div class="toolbar">
+          <div class="search-box">
+            <span class="search-box__icon">${ICONS.search}</span>
+            <input
+              type="search"
+              id="filter-epi-search"
+              class="input input--search"
+              placeholder="Buscar EPI por nome, marca, categoria, CA, código ou código de barras..."
+              value="${escapeHtml(state.filters.epiSearch || '')}"
+            />
+          </div>
+          <select id="filter-epi-status" class="input select-compact" aria-label="Filtrar situação">
+            <option value="all" ${statusFilter === 'all' ? 'selected' : ''}>Todas as situações</option>
+            <option value="alert" ${statusFilter === 'alert' ? 'selected' : ''}>Em alerta</option>
+            <option value="low" ${statusFilter === 'low' ? 'selected' : ''}>Estoque baixo</option>
+            <option value="zero" ${statusFilter === 'zero' ? 'selected' : ''}>Zerados</option>
+          </select>
         </div>
-      `
-          : `
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>CA / Código</th>
-                <th>EPI</th>
-                <th>Tamanho</th>
-                <th>Preço Unit.</th>
-                <th>Saldo</th>
-                <th>Situação</th>
-                <th class="col-actions">Ações</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${filtered
-                .map(
-                  (e) => `
-                <tr class="dblclick-row" data-epi-row="${escapeHtml(
-                  e.id
-                )}" title="Dê 2 cliques para editar">
-                  <td class="mono text-nowrap">
-                    <div>${escapeHtml(e.ca || '—')}</div>
-                    ${
-                      e.codigo
-                        ? `<div class="cell-secondary">${escapeHtml(e.codigo)}</div>`
-                        : ''
-                    }
-                  </td>
-                  <td>
-                    <div class="cell-primary name-with-badge">
-                      <span>${escapeHtml(e.nome)}</span>
-                      ${renderMarcaInline(e.marca)}
-                    </div>
-                    ${
-                      e.localizacao
-                        ? `<div class="cell-secondary">Local: ${escapeHtml(
-                            e.localizacao
-                          )}</div>`
-                        : ''
-                    }
-                  </td>
-                  <td>${escapeHtml(e.tamanho || '—')}</td>
-                  <td class="mono text-nowrap">
-                    ${
-                      Number(e.valor_unitario) > 0
-                        ? escapeHtml(formatCurrency(e.valor_unitario))
-                        : '<span class="cell-secondary">—</span>'
-                    }
-                  </td>
-                  <td class="mono text-nowrap">
-                    <strong>${escapeHtml(formatNumber(e.quantidade_atual))}</strong>
-                    <span class="unit-label">${escapeHtml(e.unidade || 'un')}</span>
-                  </td>
-                  <td>${renderStockStatusBadge(e)}</td>
-                  <td class="col-actions">
-                    <div class="row-actions">
-                      <button type="button" class="btn btn--xs btn--soft-success" data-epi-entrada="${escapeHtml(
-                        e.id
-                      )}">+ Entrada</button>
-                      <button type="button" class="btn btn--xs btn--soft-neutral" data-epi-saida="${escapeHtml(
-                        e.id
-                      )}" ${Number(e.quantidade_atual) <= 0 ? 'disabled' : ''}>Saída</button>
-                      <button type="button" class="icon-btn" data-epi-edit="${escapeHtml(
-                        e.id
-                      )}" title="Editar EPI">${ICONS.edit}</button>
-                      <button type="button" class="icon-btn icon-btn--danger" data-epi-delete="${escapeHtml(
-                        e.id
-                      )}" title="Apagar EPI">${ICONS.trash}</button>
-                    </div>
-                  </td>
+
+        ${
+          filtered.length === 0
+            ? `
+          <div class="empty-state">
+            <div class="empty-state__icon">${ICONS.epi}</div>
+            <h3>Nenhum EPI encontrado</h3>
+            <p>${
+              (state.epis || []).length === 0
+                ? 'Clique em "Novo EPI" para registrar os equipamentos de proteção disponíveis no almoxarifado.'
+                : 'Nenhum EPI corresponde ao filtro atual.'
+            }</p>
+          </div>
+        `
+            : `
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>CA / Código</th>
+                  <th>EPI</th>
+                  <th>Categoria</th>
+                  <th>Tamanho</th>
+                  <th>Preço Unit.</th>
+                  <th>Saldo</th>
+                  <th>Situação</th>
+                  <th class="col-actions">Ações</th>
                 </tr>
-              `
-                )
-                .join('')}
-            </tbody>
-          </table>
-        </div>
-      `
-      }
+              </thead>
+              <tbody>
+                ${filtered
+                  .map(
+                    (e) => `
+                  <tr class="dblclick-row ${
+                    state.selectedEpiId === e.id ? 'is-selected' : ''
+                  }" data-epi-row="${escapeHtml(
+                      e.id
+                    )}" title="Clique para selecionar (F3 editar / Del excluir) ou 2 cliques para editar">
+                    <td class="mono text-nowrap">
+                      <div>${escapeHtml(e.ca || '—')}</div>
+                      ${
+                        e.codigo
+                          ? `<div class="cell-secondary">${escapeHtml(e.codigo)}</div>`
+                          : ''
+                      }
+                    </td>
+                    <td>
+                      <div class="cell-primary name-with-badge">
+                        <span>${escapeHtml(e.nome)}</span>
+                        ${renderMarcaInline(e.marca)}
+                      </div>
+                      ${
+                        e.localizacao
+                          ? `<div class="cell-secondary">Local: ${escapeHtml(
+                              e.localizacao
+                            )}</div>`
+                          : ''
+                      }
+                    </td>
+                    <td>${renderCategoriaSubcategoriaCell(e, epiCats, '—')}</td>
+                    <td>${escapeHtml(e.tamanho || '—')}</td>
+                    <td class="mono text-nowrap">
+                      ${
+                        Number(e.valor_unitario) > 0
+                          ? escapeHtml(formatCurrency(e.valor_unitario))
+                          : '<span class="cell-secondary">—</span>'
+                      }
+                    </td>
+                    <td class="mono text-nowrap">
+                      <strong>${escapeHtml(formatNumber(e.quantidade_atual))}</strong>
+                      <span class="unit-label">${escapeHtml(e.unidade || 'un')}</span>
+                    </td>
+                    <td>${renderStockStatusBadge(e)}</td>
+                    <td class="col-actions">
+                      <div class="row-actions">
+                        <button
+                          type="button"
+                          class="icon-btn item-more-btn"
+                          data-epi-menu="${escapeHtml(e.id)}"
+                          title="Configurações do item"
+                          aria-label="Configurações do EPI ${escapeHtml(e.nome)}"
+                          aria-haspopup="menu"
+                          aria-expanded="false"
+                        >
+                          ${ICONS.moreVertical}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                `
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          </div>
+        `
+        }
+      </div>
     </div>
   `;
 }
@@ -1533,13 +1673,29 @@ function openEpiModal(existing, ctx, initialTab = 'dados') {
   let activeTab = epiTabs.includes(initialTab) ? initialTab : 'dados';
   let historyFilter = 'all';
   let historyEvents = isEdit ? buildEpiHistoryFromState(existing.id, ctx.state) : [];
+  const epiCats = getCategoriasByEscopo(ctx.state, 'epi');
+  const prefillCatObj =
+    !isEdit &&
+    ctx.state.filters &&
+    ctx.state.filters.epiCategoriaId &&
+    ctx.state.filters.epiCategoriaId !== 'all' &&
+    ctx.state.filters.epiCategoriaId !== 'uncategorized'
+      ? {
+          categoria_id: ctx.state.filters.epiCategoriaId,
+          subcategoria_id: ctx.state.filters.epiSubcategoriaId || null,
+        }
+      : null;
 
   openModal({
     title: isEdit
       ? `${existing.nome}${existing.tamanho ? ` (${existing.tamanho})` : ''}`
       : 'Novo EPI',
     subtitle: isEdit
-      ? `${existing.marca ? `${existing.marca} • ` : ''}${existing.ca || 'Sem CA'}${existing.codigo ? ` • ${existing.codigo}` : ''} • Saldo atual: ${formatNumber(existing.quantidade_atual)} ${existing.unidade || 'un'}`
+      ? `${existing.marca ? `${existing.marca} • ` : ''}${
+          existing.categoria
+            ? `${existing.categoria}${existing.subcategoria ? ` › ${existing.subcategoria}` : ''} • `
+            : ''
+        }${existing.ca || 'Sem CA'}${existing.codigo ? ` • ${existing.codigo}` : ''} • Saldo atual: ${formatNumber(existing.quantidade_atual)} ${existing.unidade || 'un'}`
       : 'Cadastre um novo equipamento de proteção no catálogo de SMS.',
     size: 'full',
     bodyHtml: `
@@ -1614,6 +1770,12 @@ function openEpiModal(existing, ctx, initialTab = 'dados') {
                       )}" />
                     </div>
                   </div>
+
+                  ${renderCategoriaSubcategoriaFieldsMarkup({
+                    prefix: 'epi',
+                    categorias: epiCats,
+                    existing: existing || prefillCatObj,
+                  })}
 
                   <div class="form-row form-row--3">
                     <div class="field">
@@ -2149,6 +2311,11 @@ function openEpiModal(existing, ctx, initialTab = 'dados') {
         inicialEl.addEventListener('input', syncTotal);
       }
 
+      const readEpiCategoriaFields = bindCategoriaSubcategoriaFields(modal, {
+        prefix: 'epi',
+        categorias: epiCats,
+      });
+
       modal.querySelector('#epi-form').addEventListener('submit', async (e) => {
         e.preventDefault();
         const fb = modal.querySelector('#epi-feedback');
@@ -2169,6 +2336,7 @@ function openEpiModal(existing, ctx, initialTab = 'dados') {
           btn.textContent = 'Salvando...';
           const inicialEl = modal.querySelector('#epi-inicial');
           const qtdAtualEl = modal.querySelector('#epi-qtd-atual');
+          const catData = readEpiCategoriaFields(null);
           await saveEpi(
             {
               ca: modal.querySelector('#epi-ca').value,
@@ -2176,6 +2344,10 @@ function openEpiModal(existing, ctx, initialTab = 'dados') {
               codigo_barras: modal.querySelector('#epi-codigo-barras').value,
               nome: modal.querySelector('#epi-nome').value,
               marca: modal.querySelector('#epi-marca').value,
+              categoria: catData.categoria,
+              categoria_id: catData.categoria_id,
+              subcategoria: catData.subcategoria,
+              subcategoria_id: catData.subcategoria_id,
               tamanho: modal.querySelector('#epi-tamanho').value,
               unidade: modal.querySelector('#epi-unidade').value,
               valor_unitario: modal.querySelector('#epi-valor').value,
@@ -3557,7 +3729,9 @@ function handleDeleteEpi(epi, ctx) {
       </div>
     `,
     onMount(modal) {
-      modal.querySelector('#epi-del-cancel').addEventListener('click', () => closeModal());
+      const cancelBtn = modal.querySelector('#epi-del-cancel');
+      cancelBtn.addEventListener('click', () => closeModal());
+      setTimeout(() => cancelBtn.focus(), 40);
       modal.querySelector('#epi-del-confirm').addEventListener('click', async () => {
         const btn = modal.querySelector('#epi-del-confirm');
         const fb = modal.querySelector('#epi-del-fb');

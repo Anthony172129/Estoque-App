@@ -531,3 +531,176 @@ export function openPhotosLightboxModal(urls, title = 'Fotos anexadas') {
     },
   });
 }
+
+// ============================================================================
+// MENU FLUTUANTE DE AÇÕES (3 PONTINHOS VERTICAIS)
+// ============================================================================
+
+let activeActionMenu = null;
+
+export function getActiveRowActionMenu() {
+  return activeActionMenu;
+}
+
+export function closeRowActionMenu() {
+  if (!activeActionMenu) return;
+  const current = activeActionMenu;
+  activeActionMenu = null;
+  if (current.anchorEl) {
+    current.anchorEl.setAttribute('aria-expanded', 'false');
+    current.anchorEl.classList.remove('is-menu-open');
+  }
+  if (current.menuEl && current.menuEl.parentNode) {
+    current.menuEl.parentNode.removeChild(current.menuEl);
+  }
+  document.removeEventListener('mousedown', current.onOutsideClick, true);
+  document.removeEventListener('keydown', current.onKeydown, true);
+  window.removeEventListener('scroll', current.onScrollOrResize, true);
+  window.removeEventListener('resize', current.onScrollOrResize);
+  if (typeof current.onClose === 'function') {
+    current.onClose();
+  }
+}
+
+/**
+ * Abre um menu popover flutuante ancorado ao botão de 3 pontinhos verticais.
+ * Usa position: fixed em document.body para nunca ser cortado por tabelas roláveis.
+ */
+export function openRowActionMenu({ anchorEl, items = [], onClose = null }) {
+  if (!anchorEl || !Array.isArray(items) || items.length === 0) return;
+
+  // Se clicou no mesmo botão já aberto, apenas fecha (toggle)
+  if (activeActionMenu && activeActionMenu.anchorEl === anchorEl) {
+    closeRowActionMenu();
+    return;
+  }
+
+  closeRowActionMenu();
+
+  const visibleItems = items.filter((it) => it && !it.hidden);
+  if (visibleItems.length === 0) return;
+
+  const menuEl = document.createElement('div');
+  menuEl.className = 'row-action-menu';
+  menuEl.setAttribute('role', 'menu');
+  menuEl.innerHTML = visibleItems
+    .map((item, idx) => {
+      if (item.divider) {
+        return `<div class="row-action-menu__divider" role="separator"></div>`;
+      }
+      const dangerCls = item.danger ? 'row-action-menu__item--danger' : '';
+      return `
+        <button
+          type="button"
+          class="row-action-menu__item ${dangerCls}"
+          role="menuitem"
+          data-menu-idx="${idx}"
+          ${item.disabled ? 'disabled' : ''}
+        >
+          <span class="row-action-menu__item-main">
+            ${item.icon ? `<span class="row-action-menu__icon">${item.icon}</span>` : ''}
+            <span>${escapeHtml(item.label || '')}</span>
+          </span>
+          ${
+            item.shortcut
+              ? `<kbd class="kbd-hint row-action-menu__kbd">${escapeHtml(item.shortcut)}</kbd>`
+              : ''
+          }
+        </button>
+      `;
+    })
+    .join('');
+
+  document.body.appendChild(menuEl);
+
+  // Calcula posição ancorada ao botão sem sair da tela
+  const rect = anchorEl.getBoundingClientRect();
+  const menuRect = menuEl.getBoundingClientRect();
+  const pad = 8;
+
+  let left = rect.right - menuRect.width;
+  if (left < pad) left = Math.max(pad, rect.left);
+  if (left + menuRect.width > window.innerWidth - pad) {
+    left = Math.max(pad, window.innerWidth - menuRect.width - pad);
+  }
+
+  let top = rect.bottom + 6;
+  if (top + menuRect.height > window.innerHeight - pad) {
+    const aboveTop = rect.top - menuRect.height - 6;
+    if (aboveTop >= pad) {
+      top = aboveTop;
+    } else {
+      top = Math.max(pad, window.innerHeight - menuRect.height - pad);
+    }
+  }
+
+  menuEl.style.left = `${Math.round(left)}px`;
+  menuEl.style.top = `${Math.round(top)}px`;
+
+  requestAnimationFrame(() => {
+    menuEl.classList.add('row-action-menu--open');
+  });
+
+  anchorEl.setAttribute('aria-expanded', 'true');
+  anchorEl.classList.add('is-menu-open');
+
+  menuEl.querySelectorAll('[data-menu-idx]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const idx = Number(btn.dataset.menuIdx);
+      const item = visibleItems[idx];
+      closeRowActionMenu();
+      if (item && typeof item.onClick === 'function') {
+        item.onClick();
+      }
+    });
+  });
+
+  const onOutsideClick = (e) => {
+    if (menuEl.contains(e.target) || anchorEl.contains(e.target)) return;
+    closeRowActionMenu();
+  };
+
+  const onScrollOrResize = (e) => {
+    if (e && e.target && menuEl.contains(e.target)) return;
+    closeRowActionMenu();
+  };
+
+  const onKeydown = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeRowActionMenu();
+      anchorEl.focus();
+      return;
+    }
+    if (e.key === 'F3' || e.key === 'Delete') {
+      const targetKey = e.key === 'F3' ? 'F3' : 'Del';
+      const match = visibleItems.find(
+        (it) => it && !it.divider && !it.disabled && it.shortcut === targetKey
+      );
+      if (match && typeof match.onClick === 'function') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeRowActionMenu();
+        match.onClick();
+      }
+    }
+  };
+
+  document.addEventListener('mousedown', onOutsideClick, true);
+  document.addEventListener('keydown', onKeydown, true);
+  window.addEventListener('scroll', onScrollOrResize, true);
+  window.addEventListener('resize', onScrollOrResize);
+
+  activeActionMenu = {
+    anchorEl,
+    menuEl,
+    items: visibleItems,
+    onClose,
+    onOutsideClick,
+    onKeydown,
+    onScrollOrResize,
+  };
+}
+
