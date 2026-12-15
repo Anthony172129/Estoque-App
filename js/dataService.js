@@ -1280,6 +1280,8 @@ export async function listNotasSaida() {
           foto_assinatura_url: nota.foto_assinatura_url || null,
           continua: Boolean(nota.continua),
           continua_em: nota.continua_em || null,
+          finalizada: Boolean(nota.finalizada),
+          finalizada_em: nota.finalizada_em || null,
           devolucao_registrada_em: nota.devolucao_registrada_em || null,
           devolucao_observacao: nota.devolucao_observacao || null,
           funcionario: func
@@ -1305,6 +1307,7 @@ export async function listNotasSaida() {
       legacyMode: false,
       assinaturaSupported: true,
       devolucaoContinuoSupported: true,
+      finalizadaSupported: true,
       itemFotoObsSupported: true,
     };
   }
@@ -1312,6 +1315,7 @@ export async function listNotasSaida() {
   const buildSelect = ({
     withAssinatura,
     withDevolucaoContinuo,
+    withFinalizada,
     withItemFotoObs,
     withMarca,
   }) => `
@@ -1325,6 +1329,7 @@ export async function listNotasSaida() {
         ? 'continua, continua_em, devolucao_registrada_em, devolucao_observacao,'
         : ''
     }
+    ${withFinalizada ? 'finalizada, finalizada_em,' : ''}
     registrado_por,
     data_saida,
     created_at,
@@ -1346,6 +1351,7 @@ export async function listNotasSaida() {
 
   let assinaturaSupported = true;
   let devolucaoContinuoSupported = true;
+  let finalizadaSupported = true;
   let itemFotoObsSupported = true;
   let marcaSupported = true;
 
@@ -1356,6 +1362,7 @@ export async function listNotasSaida() {
         buildSelect({
           withAssinatura: assinaturaSupported,
           withDevolucaoContinuo: devolucaoContinuoSupported,
+          withFinalizada: finalizadaSupported,
           withItemFotoObs: itemFotoObsSupported,
           withMarca: marcaSupported,
         })
@@ -1367,11 +1374,15 @@ export async function listNotasSaida() {
 
   let { data, error } = await runQuery();
 
-  for (let attempt = 0; attempt < 4 && error; attempt += 1) {
+  for (let attempt = 0; attempt < 5 && error; attempt += 1) {
     const msg = String(error.message || '').toLowerCase();
     let changed = false;
     if (marcaSupported && msg.includes('marca')) {
       marcaSupported = false;
+      changed = true;
+    }
+    if (finalizadaSupported && msg.includes('finalizada')) {
+      finalizadaSupported = false;
       changed = true;
     }
     if (
@@ -1410,6 +1421,7 @@ export async function listNotasSaida() {
         legacyMode: true,
         assinaturaSupported: false,
         devolucaoContinuoSupported: false,
+        finalizadaSupported: false,
         itemFotoObsSupported: false,
       };
     }
@@ -1424,6 +1436,8 @@ export async function listNotasSaida() {
       foto_assinatura_url: n.foto_assinatura_url || null,
       continua: Boolean(n.continua),
       continua_em: n.continua_em || null,
+      finalizada: Boolean(n.finalizada),
+      finalizada_em: n.finalizada_em || null,
       devolucao_registrada_em: n.devolucao_registrada_em || null,
       devolucao_observacao: n.devolucao_observacao || null,
       itens: [...(n.itens || [])]
@@ -1444,6 +1458,7 @@ export async function listNotasSaida() {
     legacyMode: false,
     assinaturaSupported,
     devolucaoContinuoSupported,
+    finalizadaSupported,
     itemFotoObsSupported,
   };
 }
@@ -1735,7 +1750,7 @@ export async function atualizarNotaSaida(
 
 export async function registrarDevolucaoNotaSaida(
   saidaId,
-  { itens, observacao = null }
+  { itens, observacao = null, finalizar = false }
 ) {
   if (!saidaId) throw new Error('Nota de saída inválida.');
   if (!Array.isArray(itens) || itens.length === 0) {
@@ -1801,6 +1816,13 @@ export async function registrarDevolucaoNotaSaida(
     );
     nota.devolucao_registrada_em = temDevolucao ? new Date().toISOString() : null;
     nota.devolucao_observacao = cleanObs;
+    if (finalizar) {
+      nota.finalizada = true;
+      nota.finalizada_em = new Date().toISOString();
+      nota.assinada = true;
+      nota.continua = false;
+      nota.continua_em = null;
+    }
     saveDemoDb(db);
     return nota.id;
   }
@@ -1818,7 +1840,54 @@ export async function registrarDevolucaoNotaSaida(
       String(error.message || '').toLowerCase().includes('registrar_devolucao_nota_saida')
     ) {
       throw new Error(
-        'Execute o SQL supabase/migration_devolucao_continuo.sql no Supabase para habilitar o controle de Devolução.'
+        'Execute o SQL supabase/migration_devolucao_continuo.sql no Supabase para habilitar o controle de Devolução/Finalização.'
+      );
+    }
+    throw new Error(translateSupabaseError(error));
+  }
+
+  if (finalizar) {
+    await atualizarStatusFinalizadaNota(saidaId, true);
+  }
+  return data;
+}
+
+export async function atualizarStatusFinalizadaNota(notaId, finalizada = true) {
+  if (!notaId) throw new Error('Nota de saída inválida.');
+  const nowIso = new Date().toISOString();
+  const payload = finalizada
+    ? {
+        finalizada: true,
+        finalizada_em: nowIso,
+        assinada: true,
+        continua: false,
+        continua_em: null,
+      }
+    : {
+        finalizada: false,
+        finalizada_em: null,
+      };
+
+  if (currentMode === 'demo') {
+    const db = loadDemoDb();
+    const target = (db.saidas || []).find((n) => n.id === notaId);
+    if (!target) throw new Error('Nota não encontrada.');
+    Object.assign(target, payload);
+    saveDemoDb(db);
+    return target;
+  }
+
+  const { data, error } = await supabaseClient
+    .from('saidas')
+    .update(payload)
+    .eq('id', notaId)
+    .select('id, finalizada, finalizada_em, continua')
+    .single();
+
+  if (error) {
+    if (String(error.message || '').toLowerCase().includes('finalizada')) {
+      throw new Error(
+        'Execute o SQL supabase/migration_notas_finalizadas.sql no Supabase para ativar a aba Finalizadas.'
       );
     }
     throw new Error(translateSupabaseError(error));

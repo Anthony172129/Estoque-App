@@ -5315,6 +5315,101 @@ code {
   color: var(--text-primary);
 }
 
+/* ============================================================================
+   SELEÇÃO DE CARDS (NOTAS / KITS) E HISTÓRICO DO COLABORADOR
+   ============================================================================ */
+
+.nota-card.is-selected,
+.kit-card.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.func-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.func-history-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.func-history-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--border);
+}
+
+.func-history-card__head-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.func-history-card__items {
+  list-style: none;
+  margin: 0;
+  padding: 6px 14px;
+  display: flex;
+  flex-direction: column;
+}
+
+.func-history-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 0;
+  border-bottom: 1px dashed var(--border);
+  font-size: 13px;
+}
+
+.func-history-item-row:last-child {
+  border-bottom: none;
+}
+
+.func-history-item-row__name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.func-history-item-row__qty {
+  flex-shrink: 0;
+  font-size: 12.5px;
+}
+
+.func-history-card__foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-subtle);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 600px) {
+  .func-history-item-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+}
+
 @media print {
   body * {
     visibility: hidden;

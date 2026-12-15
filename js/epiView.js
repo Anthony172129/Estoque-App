@@ -76,6 +76,18 @@ export function handleEpiShortcut(key, ctx) {
       }
       return true;
     }
+    if (activeTab === 'kits') {
+      const kit = (state.epiKits || []).find((k) => k.id === state.selectedKitId);
+      if (kit) openEpiKitModal(kit, ctx);
+      else showToast('Selecione um Kit para editar com F3.', 'info');
+      return true;
+    }
+    if (activeTab === 'saidas') {
+      const nota = (state.epiSaidas || []).find((n) => n.id === state.selectedEpiNotaId);
+      if (nota) openSaidaEpiFormModal({ existingNota: nota }, ctx);
+      else showToast('Selecione uma saída de EPI para editar com F3.', 'info');
+      return true;
+    }
     return false;
   }
   if (key === 'Delete') {
@@ -86,6 +98,18 @@ export function handleEpiShortcut(key, ctx) {
       } else {
         showToast('Selecione um EPI da lista para excluir com Delete.', 'info');
       }
+      return true;
+    }
+    if (activeTab === 'kits') {
+      const kit = (state.epiKits || []).find((k) => k.id === state.selectedKitId);
+      if (kit) handleDeleteEpiKit(kit, ctx);
+      else showToast('Selecione um Kit para excluir com Delete.', 'info');
+      return true;
+    }
+    if (activeTab === 'saidas') {
+      const nota = (state.epiSaidas || []).find((n) => n.id === state.selectedEpiNotaId);
+      if (nota) handleDeleteNotaEpi(nota, ctx);
+      else showToast('Selecione uma saída de EPI para excluir com Delete.', 'info');
       return true;
     }
     return false;
@@ -373,27 +397,55 @@ export function renderEpiView(container, ctx, slideDirection = null) {
       .getElementById('btn-novo-kit')
       .addEventListener('click', () => openEpiKitModal(null, ctx));
 
+    const selectKitCard = (kitId) => {
+      state.selectedKitId = kitId;
+      container.querySelectorAll('[data-kit-card]').forEach((c) => {
+        c.classList.toggle('is-selected', c.dataset.kitCard === kitId);
+      });
+    };
+
     container.querySelectorAll('[data-kit-use]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
         const kit = (state.epiKits || []).find((k) => k.id === btn.dataset.kitUse);
         if (kit) openSaidaEpiFormModal({ preselectedKit: kit }, ctx);
       });
     });
-    container.querySelectorAll('[data-kit-edit]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const kit = (state.epiKits || []).find((k) => k.id === btn.dataset.kitEdit);
-        if (kit) openEpiKitModal(kit, ctx);
-      });
-    });
-    container.querySelectorAll('[data-kit-delete]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const kit = (state.epiKits || []).find((k) => k.id === btn.dataset.kitDelete);
-        if (kit) handleDeleteEpiKit(kit, ctx);
+
+    container.querySelectorAll('[data-kit-menu]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const kit = (state.epiKits || []).find((k) => k.id === btn.dataset.kitMenu);
+        if (!kit) return;
+        selectKitCard(kit.id);
+        openRowActionMenu({
+          anchorEl: btn,
+          items: [
+            {
+              label: 'Editar',
+              icon: ICONS.edit,
+              shortcut: 'F3',
+              onClick: () => openEpiKitModal(kit, ctx),
+            },
+            { divider: true },
+            {
+              label: 'Excluir',
+              icon: ICONS.trash,
+              shortcut: 'Del',
+              danger: true,
+              onClick: () => handleDeleteEpiKit(kit, ctx),
+            },
+          ],
+        });
       });
     });
 
-    // 2 cliques no card do Kit abre a edição
+    // Clique seleciona e 2 cliques no card do Kit abre a edição
     container.querySelectorAll('[data-kit-card]').forEach((card) => {
+      card.addEventListener('click', (e) => {
+        if (e.target && e.target.closest('button, a, input, select')) return;
+        selectKitCard(card.dataset.kitCard);
+      });
       bindDoubleClickEdit(card, () => {
         const kit = (state.epiKits || []).find((k) => k.id === card.dataset.kitCard);
         if (kit) openEpiKitModal(kit, ctx);
@@ -444,9 +496,17 @@ export function renderEpiView(container, ctx, slideDirection = null) {
       });
     }
 
+    const selectEpiNotaCard = (notaId) => {
+      state.selectedEpiNotaId = notaId;
+      container.querySelectorAll('[data-epi-nota-card]').forEach((c) => {
+        c.classList.toggle('is-selected', c.dataset.epiNotaCard === notaId);
+      });
+    };
+
     container.querySelectorAll('[data-toggle-epi-nota]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.dataset.toggleEpiNota;
+        selectEpiNotaCard(id);
         const card = container.querySelector(`[data-epi-nota-card="${CSS.escape(id)}"]`);
         const expanded = state.expandedEpiNotaIds.has(id);
         if (expanded) state.expandedEpiNotaIds.delete(id);
@@ -465,36 +525,54 @@ export function renderEpiView(container, ctx, slideDirection = null) {
       });
     });
 
-    container.querySelectorAll('[data-edit-epi-nota]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+    // Botão padronizado 3 pontos verticais (Opções da Saída de EPI)
+    container.querySelectorAll('[data-epi-nota-menu]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
         const nota = (state.epiSaidas || []).find(
-          (n) => n.id === btn.dataset.editEpiNota
+          (n) => n.id === btn.dataset.epiNotaMenu
         );
-        if (nota) openSaidaEpiFormModal({ existingNota: nota }, ctx);
+        if (!nota) return;
+        selectEpiNotaCard(nota.id);
+        openRowActionMenu({
+          anchorEl: btn,
+          items: [
+            {
+              label: 'Abrir nota completa',
+              icon: ICONS.receipt,
+              onClick: () => openNotaEpiModal(nota, ctx),
+            },
+            {
+              label: nota.foto_assinatura_url ? 'Ver / trocar foto' : 'Anexar foto',
+              icon: ICONS.camera,
+              onClick: () => openEpiFotoAssinaturaModal(nota, ctx),
+            },
+            {
+              label: 'Editar',
+              icon: ICONS.edit,
+              shortcut: 'F3',
+              onClick: () => openSaidaEpiFormModal({ existingNota: nota }, ctx),
+            },
+            { divider: true },
+            {
+              label: 'Excluir / Estornar',
+              icon: ICONS.trash,
+              shortcut: 'Del',
+              danger: true,
+              onClick: () => handleDeleteNotaEpi(nota, ctx),
+            },
+          ],
+        });
       });
     });
 
-    container.querySelectorAll('[data-delete-epi-nota]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const nota = (state.epiSaidas || []).find(
-          (n) => n.id === btn.dataset.deleteEpiNota
-        );
-        if (nota) handleDeleteNotaEpi(nota, ctx);
-      });
-    });
-
-    container.querySelectorAll('[data-photo-epi-nota]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const nota = (state.epiSaidas || []).find(
-          (n) => n.id === btn.dataset.photoEpiNota
-        );
-        if (nota) openEpiFotoAssinaturaModal(nota, ctx);
-      });
-    });
-
-    // 2 cliques no cabeçalho da nota de saída de EPI abre edição
+    // Clique seleciona e 2 cliques no cabeçalho da nota de saída de EPI abre edição
     container.querySelectorAll('[data-epi-nota-card]').forEach((card) => {
       const header = card.querySelector('.nota-card__header');
+      header.addEventListener('click', (e) => {
+        if (e.target && e.target.closest('button, a, input, select')) return;
+        selectEpiNotaCard(card.dataset.epiNotaCard);
+      });
       bindDoubleClickEdit(
         header,
         () => {
@@ -748,9 +826,11 @@ function renderKitsMarkup(state) {
               (i) => i.epi && Number(i.epi.quantidade_atual) >= Number(i.quantidade)
             );
           return `
-            <article class="panel panel--padded kit-card dblclick-card" data-kit-card="${escapeHtml(
+            <article class="panel panel--padded kit-card dblclick-card ${
+              state.selectedKitId === kit.id ? 'is-selected' : ''
+            }" data-kit-card="${escapeHtml(
               kit.id
-            )}" title="Dê 2 cliques para editar o Kit">
+            )}" title="Clique para selecionar (F3 editar / Del excluir) ou 2 cliques para editar">
               <div class="kit-card__head">
                 <div>
                   <h2 class="kit-card__title">${escapeHtml(kit.nome)}</h2>
@@ -800,12 +880,17 @@ function renderKitsMarkup(state) {
                   <span>Registrar Saída do Kit</span>
                 </button>
                 <div class="row-actions">
-                  <button type="button" class="icon-btn" data-kit-edit="${escapeHtml(
-                    kit.id
-                  )}" title="Editar Kit">${ICONS.edit}</button>
-                  <button type="button" class="icon-btn icon-btn--danger" data-kit-delete="${escapeHtml(
-                    kit.id
-                  )}" title="Apagar Kit">${ICONS.trash}</button>
+                  <button
+                    type="button"
+                    class="icon-btn item-more-btn"
+                    data-kit-menu="${escapeHtml(kit.id)}"
+                    title="Opções do kit"
+                    aria-label="Opções do kit ${escapeHtml(kit.nome)}"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                  >
+                    ${ICONS.moreVertical}
+                  </button>
                 </div>
               </div>
             </article>
@@ -887,13 +972,16 @@ function renderEpiSaidasMarkup(state) {
               const autor = nota.registrado_por_profile || {};
               const itens = nota.itens || [];
               const isExpanded = state.expandedEpiNotaIds.has(nota.id);
+              const isSelected = state.selectedEpiNotaId === nota.id;
               const itemCountLabel =
                 itens.length === 1 ? '1 EPI' : `${itens.length} EPIs`;
               return `
                 <article class="nota-card ${
                   isExpanded ? 'nota-card--expanded' : ''
-                }" data-epi-nota-card="${escapeHtml(nota.id)}">
-                  <div class="nota-card__header" title="Dê 2 cliques para editar">
+                } ${isSelected ? 'is-selected' : ''}" data-epi-nota-card="${escapeHtml(
+                nota.id
+              )}">
+                  <div class="nota-card__header" title="Clique para selecionar (F3 editar / Del excluir) ou 2 cliques para editar">
                     <button
                       type="button"
                       class="nota-card__toggle"
@@ -941,21 +1029,19 @@ function renderEpiSaidasMarkup(state) {
                         formatDateTime(nota.data_saida)
                       )}</span>
                       <div class="row-actions">
-                        <button type="button" class="icon-btn" data-photo-epi-nota="${escapeHtml(
-                          nota.id
-                        )}" title="Foto / Assinatura da nota">${ICONS.camera}</button>
-                        <button type="button" class="btn btn--xs btn--soft-neutral" data-open-epi-nota="${escapeHtml(
-                          nota.id
-                        )}">
-                          <span class="btn__icon">${ICONS.receipt}</span>
-                          <span class="hide-sm">Nota</span>
+                        <button
+                          type="button"
+                          class="icon-btn item-more-btn"
+                          data-epi-nota-menu="${escapeHtml(nota.id)}"
+                          title="Opções da saída de EPI"
+                          aria-label="Opções da saída ${escapeHtml(
+                            formatEpiNotaNumero(nota.numero)
+                          )}"
+                          aria-haspopup="menu"
+                          aria-expanded="false"
+                        >
+                          ${ICONS.moreVertical}
                         </button>
-                        <button type="button" class="icon-btn" data-edit-epi-nota="${escapeHtml(
-                          nota.id
-                        )}" title="Editar saída de EPI">${ICONS.edit}</button>
-                        <button type="button" class="icon-btn icon-btn--danger" data-delete-epi-nota="${escapeHtml(
-                          nota.id
-                        )}" title="Apagar e estornar EPIs">${ICONS.trash}</button>
                       </div>
                     </div>
                   </div>

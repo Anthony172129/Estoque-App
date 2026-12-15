@@ -49,6 +49,7 @@ import {
   atualizarNotaSaida,
   registrarDevolucaoNotaSaida,
   atualizarStatusContinuoNota,
+  atualizarStatusFinalizadaNota,
   apagarNotaSaida,
   estornarMovimentacao,
   uploadNotaFoto,
@@ -101,7 +102,7 @@ const state = {
   user: null,
   authTab: 'login', // 'login' | 'signup'
   route: 'saidas', // 'saidas' | 'estoque' | 'epi' | 'funcionarios' | 'relatorio' | 'configuracoes'
-  saidasSubTab: 'nao_assinadas', // 'nao_assinadas' | 'assinadas' | 'continuo'
+  saidasSubTab: 'nao_assinadas', // 'nao_assinadas' | 'assinadas' | 'continuo' | 'finalizadas'
   estoqueSubTab: 'materiais', // 'materiais' | 'entradas'
   epiSubTab: 'catalogo', // 'catalogo' | 'kits' | 'saidas' | 'gastos'
   sidenavExpanded: localStorage.getItem(SIDENAV_EXPANDED_KEY) === 'true',
@@ -125,6 +126,7 @@ const state = {
   saidasLegacyMode: false,
   assinaturaSupported: true,
   devolucaoContinuoSupported: true,
+  finalizadaSupported: true,
   itemFotoObsSupported: true,
   expandedNotaIds: new Set(),
   epis: [],
@@ -141,6 +143,8 @@ const state = {
   expandedEpiCatIds: new Set(),
   selectedMaterialId: null,
   selectedEpiId: null,
+  selectedNotaId: null,
+  selectedFuncId: null,
   profiles: [],
 
   // Filtros
@@ -452,11 +456,52 @@ function initKeyboardShortcuts() {
         }
         return;
       }
+      if (state.route === 'funcionarios') {
+        const nextId = moveSelectedTableRow(
+          'tr[data-func-row]',
+          'data-func-row',
+          state.selectedFuncId,
+          delta
+        );
+        if (nextId) {
+          e.preventDefault();
+          state.selectedFuncId = nextId;
+        }
+        return;
+      }
+      if (state.route === 'saidas') {
+        const nextId = moveSelectedTableRow(
+          '[data-nota-card]',
+          'data-nota-card',
+          state.selectedNotaId,
+          delta
+        );
+        if (nextId) {
+          e.preventDefault();
+          state.selectedNotaId = nextId;
+        }
+        return;
+      }
     }
 
     // Tecla Delete / Del: aciona Excluir (sempre com confirmação) no item selecionado
     if (e.key === 'Delete') {
       if (isModalOpen() || isEditableKeyboardTarget(e.target)) return;
+      if (state.route === 'saidas') {
+        const nota = state.saidas.find((n) => n.id === state.selectedNotaId);
+        if (!nota) {
+          showToast('Selecione uma nota para excluir/estornar com Delete.', 'info');
+          return;
+        }
+        e.preventDefault();
+        closeRowActionMenu();
+        if (!hasPermission(state.user.cargo, 'reverseMovements')) {
+          showToast('Seu cargo não tem permissão para apagar/estornar notas.', 'warning');
+          return;
+        }
+        handleApagarNotaSaida(nota);
+        return;
+      }
       if (state.route === 'estoque' && state.estoqueSubTab === 'materiais') {
         const mat = state.materiais.find((m) => m.id === state.selectedMaterialId);
         if (!mat) {
@@ -504,7 +549,16 @@ function initKeyboardShortcuts() {
 
     switch (state.route) {
       case 'saidas':
-        if (e.key === 'F2') openMovimentacaoModal('saida');
+        if (e.key === 'F2') {
+          openMovimentacaoModal('saida');
+        } else if (e.key === 'F3') {
+          const nota = state.saidas.find((n) => n.id === state.selectedNotaId);
+          if (nota && !nota.legacy) {
+            openEditNotaSaida(nota);
+          } else {
+            showToast('Selecione uma nota da lista para editar com F3.', 'info');
+          }
+        }
         break;
       case 'estoque':
         if (e.key === 'F2') {
@@ -521,7 +575,16 @@ function initKeyboardShortcuts() {
         }
         break;
       case 'funcionarios':
-        if (e.key === 'F2') openFuncionarioModal();
+        if (e.key === 'F2') {
+          openFuncionarioModal();
+        } else if (e.key === 'F3') {
+          const func = state.funcionarios.find((f) => f.id === state.selectedFuncId);
+          if (func) {
+            openFuncionarioModal(func, 'dados');
+          } else {
+            showToast('Selecione um colaborador da lista para editar com F3.', 'info');
+          }
+        }
         break;
       case 'epi':
         if (hasPermission(state.user.cargo, 'accessEpi')) {
@@ -631,6 +694,7 @@ async function loadAllData() {
     state.saidasLegacyMode = Boolean(notasResult.legacyMode);
     state.assinaturaSupported = notasResult.assinaturaSupported !== false;
     state.devolucaoContinuoSupported = notasResult.devolucaoContinuoSupported !== false;
+    state.finalizadaSupported = notasResult.finalizadaSupported !== false;
     state.itemFotoObsSupported = notasResult.itemFotoObsSupported !== false;
     state.profiles = profiles;
     state.epis = epiBundle.epis || [];
@@ -1252,7 +1316,7 @@ function getNotaReturnSummary(nota) {
   };
 }
 
-function renderItemReturnStatusPill(item) {
+function renderItemReturnStatusPill(item, isFinalizada = false) {
   const saida = Number(item.quantidade) || 0;
   const volta = Math.min(saida, Math.max(0, Number(item.quantidade_devolvida) || 0));
   const falta = Number(Math.max(0, saida - volta).toFixed(2));
@@ -1260,6 +1324,16 @@ function renderItemReturnStatusPill(item) {
 
   if (falta <= 0) {
     return '<span class="status-pill status-pill--ok">Devolvido</span>';
+  }
+  if (isFinalizada) {
+    if (volta > 0) {
+      return `<span class="status-pill status-pill--info">Consumido: ${escapeHtml(
+        formatNumber(falta)
+      )} ${escapeHtml(unit)}</span>`;
+    }
+    return `<span class="status-pill status-pill--muted">Consumido (${escapeHtml(
+      formatNumber(saida)
+    )} ${escapeHtml(unit)})</span>`;
   }
   if (volta > 0) {
     return `<span class="status-pill status-pill--warning">Falta: ${escapeHtml(
@@ -1276,7 +1350,9 @@ function buildNotaPreview(notaOrItens) {
   const itens = isNota ? notaOrItens.itens || [] : notaOrItens || [];
   if (!Array.isArray(itens) || itens.length === 0) return 'Sem itens';
 
-  const hasReturn = isNota && getNotaReturnSummary(notaOrItens).hasAnyReturn;
+  const hasReturn =
+    isNota &&
+    (getNotaReturnSummary(notaOrItens).hasAnyReturn || Boolean(notaOrItens.finalizada));
 
   const names = itens
     .slice(0, 2)
@@ -1296,12 +1372,18 @@ function buildNotaPreview(notaOrItens) {
 }
 
 function renderSaidasView(container, slideDirection = null) {
+  closeRowActionMenu();
   const notas = state.saidas || [];
-  const naoAssinadas = notas.filter((n) => !n.assinada);
-  const assinadas = notas.filter((n) => Boolean(n.assinada) && !n.continua);
-  const continuas = notas.filter((n) => Boolean(n.assinada) && Boolean(n.continua));
+  const naoAssinadas = notas.filter((n) => !n.assinada && !n.finalizada);
+  const assinadas = notas.filter(
+    (n) => Boolean(n.assinada) && !n.continua && !n.finalizada
+  );
+  const continuas = notas.filter(
+    (n) => Boolean(n.assinada) && Boolean(n.continua) && !n.finalizada
+  );
+  const finalizadas = notas.filter((n) => Boolean(n.finalizada));
 
-  const validTabs = ['nao_assinadas', 'assinadas', 'continuo'];
+  const validTabs = ['nao_assinadas', 'assinadas', 'continuo', 'finalizadas'];
   const activeTab = validTabs.includes(state.saidasSubTab)
     ? state.saidasSubTab
     : 'nao_assinadas';
@@ -1310,6 +1392,8 @@ function renderSaidasView(container, slideDirection = null) {
       ? assinadas
       : activeTab === 'continuo'
       ? continuas
+      : activeTab === 'finalizadas'
+      ? finalizadas
       : naoAssinadas;
 
   const query = state.filters.saidasSearch.trim().toLowerCase();
@@ -1364,6 +1448,15 @@ function renderSaidasView(container, slideDirection = null) {
           </div>
         </div>
       `
+          : !state.finalizadaSupported
+          ? `
+        <div class="demo-banner" style="border-radius: var(--radius-md); border: 1px solid var(--border);">
+          <div class="demo-banner__text">
+            <span class="demo-banner__dot"></span>
+            <span>Execute o SQL <code>supabase/migration_notas_finalizadas.sql</code> no Supabase para ativar a aba Finalizadas.</span>
+          </div>
+        </div>
+      `
           : !state.itemFotoObsSupported
           ? `
         <div class="demo-banner" style="border-radius: var(--radius-md); border: 1px solid var(--border);">
@@ -1414,6 +1507,17 @@ function renderSaidasView(container, slideDirection = null) {
             continuas.length > 0 ? 'count-pill--info' : ''
           }">${continuas.length}</span>
         </button>
+        <button
+          type="button"
+          role="tab"
+          id="tab-notas-finalizadas"
+          class="top-tab ${activeTab === 'finalizadas' ? 'top-tab--active' : ''}"
+          data-saidas-tab="finalizadas"
+          aria-selected="${activeTab === 'finalizadas'}"
+        >
+          Finalizadas
+          <span class="count-pill">${finalizadas.length}</span>
+        </button>
       </div>
 
       <div class="panel" id="saidas-panel-body">
@@ -1461,13 +1565,19 @@ function renderSaidasView(container, slideDirection = null) {
             ? `
           <div class="empty-state">
             <div class="empty-state__icon">${
-              activeTab === 'continuo' ? ICONS.repeat : ICONS.receipt
+              activeTab === 'continuo'
+                ? ICONS.repeat
+                : activeTab === 'finalizadas'
+                ? ICONS.checkCircle
+                : ICONS.receipt
             }</div>
             <h3>${
               activeTab === 'assinadas'
                 ? 'Nenhuma nota assinada encontrada'
                 : activeTab === 'continuo'
                 ? 'Nenhuma nota em uso contínuo'
+                : activeTab === 'finalizadas'
+                ? 'Nenhuma nota finalizada'
                 : 'Nenhuma nota pendente de assinatura'
             }</h3>
             <p>${
@@ -1476,6 +1586,8 @@ function renderSaidasView(container, slideDirection = null) {
                   ? 'Quando uma nota for marcada como assinada, ela aparecerá aqui.'
                   : activeTab === 'continuo'
                   ? 'Clique em "Contínua" em uma nota assinada para movê-la para posse contínua (tempo indeterminado).'
+                  : activeTab === 'finalizadas'
+                  ? 'Notas com materiais devolvidos ou consumidos que forem finalizadas aparecerão aqui.'
                   : 'Todas as notas já foram assinadas ou ainda não há saídas registradas.'
                 : 'Tente ajustar os filtros de busca.'
             }</p>
@@ -1489,14 +1601,16 @@ function renderSaidasView(container, slideDirection = null) {
                 const autor = nota.registrado_por_profile || {};
                 const itens = nota.itens || [];
                 const isExpanded = state.expandedNotaIds.has(nota.id);
+                const isSelected = state.selectedNotaId === nota.id;
                 const ret = getNotaReturnSummary(nota);
+                const showReturnCols = ret.hasAnyReturn || Boolean(nota.finalizada);
                 const itemCountLabel =
                   itens.length === 1 ? '1 item' : `${itens.length} itens`;
                 return `
-                  <article class="nota-card ${isExpanded ? 'nota-card--expanded' : ''}" data-nota-card="${escapeHtml(
-                  nota.id
-                )}">
-                    <div class="nota-card__header" title="Dê 2 cliques para editar a nota">
+                  <article class="nota-card ${isExpanded ? 'nota-card--expanded' : ''} ${
+                  isSelected ? 'is-selected' : ''
+                }" data-nota-card="${escapeHtml(nota.id)}">
+                    <div class="nota-card__header" title="Clique para selecionar (F3 editar / Del excluir) ou 2 cliques para editar">
                       <button
                         type="button"
                         class="nota-card__toggle"
@@ -1524,18 +1638,28 @@ function renderSaidasView(container, slideDirection = null) {
                               itemCountLabel
                             )}</span>
                             ${
-                              nota.continua
-                                ? `<span class="status-pill status-pill--info">Contínuo</span>`
-                                : ''
-                            }
-                            ${
-                              ret.isFullyReturned
-                                ? `<span class="status-pill status-pill--ok">Devolvido</span>`
-                                : ret.isPartialReturn
-                                ? `<span class="status-pill status-pill--warning">Parcial • Faltam ${
-                                    ret.missingItemsCount
-                                  } ${ret.missingItemsCount === 1 ? 'item' : 'itens'}</span>`
-                                : ''
+                              nota.finalizada
+                                ? ret.isFullyReturned
+                                  ? `<span class="status-pill status-pill--ok">Finalizada • Devolvido</span>`
+                                  : ret.totalVolta > 0
+                                  ? `<span class="status-pill status-pill--info">Finalizada • Parcial / Consumido</span>`
+                                  : `<span class="status-pill status-pill--muted">Finalizada • Consumido</span>`
+                                : `
+                                  ${
+                                    nota.continua
+                                      ? `<span class="status-pill status-pill--info">Contínuo</span>`
+                                      : ''
+                                  }
+                                  ${
+                                    ret.isFullyReturned
+                                      ? `<span class="status-pill status-pill--ok">Devolvido</span>`
+                                      : ret.isPartialReturn
+                                      ? `<span class="status-pill status-pill--warning">Parcial • Faltam ${
+                                          ret.missingItemsCount
+                                        } ${ret.missingItemsCount === 1 ? 'item' : 'itens'}</span>`
+                                      : ''
+                                  }
+                                `
                             }
                             ${
                               nota.foto_assinatura_url
@@ -1555,7 +1679,7 @@ function renderSaidasView(container, slideDirection = null) {
                         )}</span>
                         <div class="row-actions">
                           ${
-                            !nota.assinada
+                            !nota.assinada && !nota.finalizada
                               ? `
                             <button
                               type="button"
@@ -1570,22 +1694,22 @@ function renderSaidasView(container, slideDirection = null) {
                               : ''
                           }
                           ${
-                            nota.assinada && !nota.legacy
+                            nota.assinada && !nota.finalizada && !nota.legacy
                               ? `
                             <button
                               type="button"
                               class="btn btn--xs btn--soft-success"
                               data-devolver-nota="${escapeHtml(nota.id)}"
-                              title="Registrar devolução parcial ou total dos itens desta nota"
+                              title="Informar itens devolvidos ou consumidos e finalizar a nota"
                             >
-                              <span class="btn__icon">${ICONS.undo}</span>
-                              <span>Devolvido</span>
+                              <span class="btn__icon">${ICONS.checkCircle}</span>
+                              <span>Finalizar</span>
                             </button>
                           `
                               : ''
                           }
                           ${
-                            nota.assinada && !nota.continua && !nota.legacy
+                            nota.assinada && !nota.continua && !nota.finalizada && !nota.legacy
                               ? `
                             <button
                               type="button"
@@ -1601,51 +1725,17 @@ function renderSaidasView(container, slideDirection = null) {
                           }
                           <button
                             type="button"
-                            class="icon-btn"
-                            data-photo-nota="${escapeHtml(nota.id)}"
-                            title="${
-                              nota.foto_assinatura_url
-                                ? 'Ver ou trocar foto da nota'
-                                : 'Anexar foto da nota assinada'
-                            }"
-                            aria-label="Foto da nota"
+                            class="icon-btn item-more-btn"
+                            data-nota-menu="${escapeHtml(nota.id)}"
+                            title="Opções da nota"
+                            aria-label="Opções da nota ${escapeHtml(
+                              formatNotaNumero(nota.numero)
+                            )}"
+                            aria-haspopup="menu"
+                            aria-expanded="false"
                           >
-                            ${ICONS.camera}
+                            ${ICONS.moreVertical}
                           </button>
-                          <button
-                            type="button"
-                            class="btn btn--xs btn--soft-neutral"
-                            data-open-nota="${escapeHtml(nota.id)}"
-                            title="Abrir nota completa"
-                          >
-                            <span class="btn__icon">${ICONS.receipt}</span>
-                            <span class="hide-sm">Nota</span>
-                          </button>
-                          <button
-                            type="button"
-                            class="icon-btn"
-                            data-edit-nota="${escapeHtml(nota.id)}"
-                            title="Editar nota de saída"
-                            aria-label="Editar nota"
-                            ${nota.legacy ? 'disabled' : ''}
-                          >
-                            ${ICONS.edit}
-                          </button>
-                          ${
-                            canDelete
-                              ? `
-                            <button
-                              type="button"
-                              class="icon-btn icon-btn--danger"
-                              data-delete-nota="${escapeHtml(nota.id)}"
-                              title="Apagar nota (Estornar itens pendentes ao estoque)"
-                              aria-label="Apagar e estornar nota"
-                            >
-                              ${ICONS.trash}
-                            </button>
-                          `
-                              : ''
-                          }
                         </div>
                       </div>
                     </div>
@@ -1661,9 +1751,9 @@ function renderSaidasView(container, slideDirection = null) {
                                   <th>Código</th>
                                   <th>Material</th>
                                   <th class="text-right">${
-                                    ret.hasAnyReturn ? 'Saída / Volta' : 'Quantidade'
+                                    showReturnCols ? 'Saída / Volta' : 'Quantidade'
                                   }</th>
-                                  ${ret.hasAnyReturn ? '<th class="text-right">Situação</th>' : ''}
+                                  ${showReturnCols ? '<th class="text-right">Situação</th>' : ''}
                                 </tr>
                               </thead>
                               <tbody>
@@ -1688,7 +1778,7 @@ function renderSaidasView(container, slideDirection = null) {
                                         </td>
                                         <td class="mono text-right text-nowrap">
                                           ${
-                                            ret.hasAnyReturn
+                                            showReturnCols
                                               ? `<span class="saida-volta-badge">Saída: <strong>${escapeHtml(
                                                   formatNumber(item.quantidade)
                                                 )}</strong> / Volta: <strong>${escapeHtml(
@@ -1702,9 +1792,10 @@ function renderSaidasView(container, slideDirection = null) {
                                           }
                                         </td>
                                         ${
-                                          ret.hasAnyReturn
+                                          showReturnCols
                                             ? `<td class="text-right text-nowrap">${renderItemReturnStatusPill(
-                                                item
+                                                item,
+                                                Boolean(nota.finalizada)
                                               )}</td>`
                                             : ''
                                         }
@@ -1731,6 +1822,13 @@ function renderSaidasView(container, slideDirection = null) {
                                 autor.nome || '—'
                               )}</span>
                               ${
+                                nota.finalizada && nota.finalizada_em
+                                  ? `<span><strong>Finalizada em:</strong> ${escapeHtml(
+                                      formatDateTime(nota.finalizada_em)
+                                    )}</span>`
+                                  : ''
+                              }
+                              ${
                                 nota.observacao
                                   ? `<span><strong>Obs.:</strong> ${escapeHtml(
                                       nota.observacao
@@ -1739,7 +1837,7 @@ function renderSaidasView(container, slideDirection = null) {
                               }
                               ${
                                 nota.devolucao_observacao
-                                  ? `<span><strong>Obs. Devolução:</strong> ${escapeHtml(
+                                  ? `<span><strong>Obs. Finalização:</strong> ${escapeHtml(
                                       nota.devolucao_observacao
                                     )}</span>`
                                   : ''
@@ -1819,9 +1917,17 @@ function renderSaidasView(container, slideDirection = null) {
     renderSaidasView(container);
   });
 
+  const selectNotaCard = (notaId) => {
+    state.selectedNotaId = notaId;
+    container.querySelectorAll('[data-nota-card]').forEach((c) => {
+      c.classList.toggle('is-selected', c.dataset.notaCard === notaId);
+    });
+  };
+
   container.querySelectorAll('[data-toggle-nota]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.dataset.toggleNota;
+      selectNotaCard(id);
       const card = container.querySelector(`[data-nota-card="${CSS.escape(id)}"]`);
       const expanded = state.expandedNotaIds.has(id);
       if (expanded) {
@@ -1837,30 +1943,26 @@ function renderSaidasView(container, slideDirection = null) {
   });
 
   container.querySelectorAll('[data-sign-nota]').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
       const nota = state.saidas.find((n) => n.id === btn.dataset.signNota);
       if (nota) openAssinarFotoModal(nota, { mode: 'sign' });
     });
   });
 
   container.querySelectorAll('[data-devolver-nota]').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
       const nota = state.saidas.find((n) => n.id === btn.dataset.devolverNota);
       if (nota) openDevolucaoNotaModal(nota);
     });
   });
 
   container.querySelectorAll('[data-continua-nota]').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
       const nota = state.saidas.find((n) => n.id === btn.dataset.continuaNota);
       if (nota) openConfirmarContinuaModal(nota, true);
-    });
-  });
-
-  container.querySelectorAll('[data-photo-nota]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const nota = state.saidas.find((n) => n.id === btn.dataset.photoNota);
-      if (nota) openAssinarFotoModal(nota, { mode: 'photo' });
     });
   });
 
@@ -1871,23 +1973,81 @@ function renderSaidasView(container, slideDirection = null) {
     });
   });
 
-  container.querySelectorAll('[data-edit-nota]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const nota = state.saidas.find((n) => n.id === btn.dataset.editNota);
-      if (nota) openEditNotaSaida(nota);
+  // Botão padronizado 3 pontos verticais (Opções da Nota)
+  container.querySelectorAll('[data-nota-menu]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const notaId = btn.dataset.notaMenu;
+      const nota = state.saidas.find((n) => n.id === notaId);
+      if (!nota) return;
+      selectNotaCard(nota.id);
+      openRowActionMenu({
+        anchorEl: btn,
+        items: [
+          {
+            label: 'Abrir nota completa',
+            icon: ICONS.receipt,
+            onClick: () => openNotaSaidaModal(nota),
+          },
+          {
+            label: nota.foto_assinatura_url ? 'Ver / trocar foto' : 'Anexar foto',
+            icon: ICONS.camera,
+            onClick: () => openAssinarFotoModal(nota, { mode: 'photo' }),
+          },
+          {
+            label: 'Editar',
+            icon: ICONS.edit,
+            shortcut: 'F3',
+            disabled: Boolean(nota.legacy),
+            onClick: () => openEditNotaSaida(nota),
+          },
+          ...(nota.continua && !nota.finalizada && !nota.legacy
+            ? [
+                {
+                  label: 'Mover para Assinadas',
+                  icon: ICONS.undo,
+                  onClick: () => openConfirmarContinuaModal(nota, false),
+                },
+              ]
+            : []),
+          ...(nota.finalizada && !nota.legacy
+            ? [
+                {
+                  label: 'Ajustar devolução',
+                  icon: ICONS.undo,
+                  onClick: () => openDevolucaoNotaModal(nota),
+                },
+                {
+                  label: 'Reabrir para Assinadas',
+                  icon: ICONS.repeat,
+                  onClick: () => openConfirmarReabrirNotaModal(nota),
+                },
+              ]
+            : []),
+          ...(canDelete
+            ? [
+                { divider: true },
+                {
+                  label: 'Excluir / Estornar',
+                  icon: ICONS.trash,
+                  shortcut: 'Del',
+                  danger: true,
+                  onClick: () => handleApagarNotaSaida(nota),
+                },
+              ]
+            : []),
+        ],
+      });
     });
   });
 
-  container.querySelectorAll('[data-delete-nota]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const nota = state.saidas.find((n) => n.id === btn.dataset.deleteNota);
-      if (nota) handleApagarNotaSaida(nota);
-    });
-  });
-
-  // 2 cliques no cabeçalho da Nota de Saída abre modo de edição
+  // Clique simples seleciona a nota e 2 cliques no cabeçalho abre edição
   container.querySelectorAll('[data-nota-card]').forEach((card) => {
     const header = card.querySelector('.nota-card__header');
+    header.addEventListener('click', (e) => {
+      if (e.target && e.target.closest('button, a, input, select')) return;
+      selectNotaCard(card.dataset.notaCard);
+    });
     bindDoubleClickEdit(
       header,
       () => {
@@ -2460,13 +2620,20 @@ function renderEntradasTableMarkup(entradas) {
 // ============================================================================
 
 function renderFuncionariosView(container) {
+  closeRowActionMenu();
   const query = state.filters.funcionariosSearch.trim().toLowerCase();
   const statusFilter = state.filters.funcionariosStatus;
 
   const saidaCountByFunc = {};
-  state.saidas.forEach((n) => {
+  (state.saidas || []).forEach((n) => {
     if (n.funcionario_id) {
       saidaCountByFunc[n.funcionario_id] = (saidaCountByFunc[n.funcionario_id] || 0) + 1;
+    }
+  });
+  const epiCountByFunc = {};
+  (state.epiSaidas || []).forEach((n) => {
+    if (n.funcionario_id) {
+      epiCountByFunc[n.funcionario_id] = (epiCountByFunc[n.funcionario_id] || 0) + 1;
     }
   });
 
@@ -2534,18 +2701,23 @@ function renderFuncionariosView(container) {
                   <th>Matrícula</th>
                   <th>Cargo / Função</th>
                   <th>Setor</th>
-                  <th>Saídas</th>
+                  <th>Registros</th>
                   <th>Status</th>
                   <th class="col-actions">Ações</th>
                 </tr>
               </thead>
               <tbody>
                 ${filtered
-                  .map(
-                    (f) => `
-                  <tr class="dblclick-row" data-func-row="${escapeHtml(
-                    f.id
-                  )}" title="Dê 2 cliques para editar">
+                  .map((f) => {
+                    const matCount = saidaCountByFunc[f.id] || 0;
+                    const epiCount = epiCountByFunc[f.id] || 0;
+                    const totalLinked = matCount + epiCount;
+                    return `
+                  <tr class="dblclick-row ${
+                    state.selectedFuncId === f.id ? 'is-selected' : ''
+                  }" data-func-row="${escapeHtml(
+                      f.id
+                    )}" title="Clique para selecionar (F3 editar) ou 2 cliques para abrir">
                     <td>
                       <div class="person-cell">
                         <span class="avatar avatar--sm">${escapeHtml(
@@ -2557,7 +2729,14 @@ function renderFuncionariosView(container) {
                     <td class="mono cell-secondary">${escapeHtml(f.matricula || '—')}</td>
                     <td>${escapeHtml(f.cargo || '—')}</td>
                     <td class="cell-secondary">${escapeHtml(f.setor || '—')}</td>
-                    <td class="mono">${saidaCountByFunc[f.id] || 0}</td>
+                    <td class="mono text-nowrap" title="${matCount} saídas de materiais • ${epiCount} saídas de EPI">
+                      <strong>${totalLinked}</strong>
+                      ${
+                        epiCount > 0
+                          ? `<span class="cell-secondary"> (${matCount} mat / ${epiCount} EPI)</span>`
+                          : ''
+                      }
+                    </td>
                     <td>
                       <span class="status-pill ${
                         f.ativo ? 'status-pill--ok' : 'status-pill--muted'
@@ -2569,25 +2748,20 @@ function renderFuncionariosView(container) {
                       <div class="row-actions">
                         <button
                           type="button"
-                          class="btn btn--xs btn--soft-neutral"
-                          data-toggle-func="${escapeHtml(f.id)}"
+                          class="icon-btn item-more-btn"
+                          data-func-menu="${escapeHtml(f.id)}"
+                          title="Opções do colaborador"
+                          aria-label="Opções de ${escapeHtml(f.nome)}"
+                          aria-haspopup="menu"
+                          aria-expanded="false"
                         >
-                          ${f.ativo ? 'Desativar' : 'Reativar'}
-                        </button>
-                        <button
-                          type="button"
-                          class="icon-btn"
-                          data-edit-func="${escapeHtml(f.id)}"
-                          title="Editar colaborador"
-                          aria-label="Editar colaborador"
-                        >
-                          ${ICONS.edit}
+                          ${ICONS.moreVertical}
                         </button>
                       </div>
                     </td>
                   </tr>
-                `
-                  )
+                `;
+                  })
                   .join('')}
               </tbody>
             </table>
@@ -2618,35 +2792,66 @@ function renderFuncionariosView(container) {
     renderFuncionariosView(container);
   });
 
-  container.querySelectorAll('[data-edit-func]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const func = state.funcionarios.find((f) => f.id === btn.dataset.editFunc);
-      if (func) openFuncionarioModal(func);
+  const selectFuncRow = (funcId) => {
+    state.selectedFuncId = funcId;
+    container.querySelectorAll('tr[data-func-row]').forEach((r) => {
+      r.classList.toggle('is-selected', r.dataset.funcRow === funcId);
     });
-  });
+  };
 
-  container.querySelectorAll('[data-toggle-func]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const func = state.funcionarios.find((f) => f.id === btn.dataset.toggleFunc);
+  // Botão padronizado 3 pontos verticais (Opções do Colaborador)
+  container.querySelectorAll('[data-func-menu]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const func = state.funcionarios.find((f) => f.id === btn.dataset.funcMenu);
       if (!func) return;
-      try {
-        await saveFuncionario({ ...func, ativo: !func.ativo }, func.id);
-        showToast(
-          `Colaborador ${!func.ativo ? 'reativado' : 'desativado'} com sucesso.`,
-          'success'
-        );
-        await refreshDataAndRender(true);
-      } catch (err) {
-        showToast(err.message || 'Erro ao atualizar colaborador.', 'error');
-      }
+      selectFuncRow(func.id);
+      openRowActionMenu({
+        anchorEl: btn,
+        items: [
+          {
+            label: 'Histórico',
+            icon: ICONS.receipt,
+            onClick: () => openFuncionarioModal(func, 'historico'),
+          },
+          {
+            label: 'Editar',
+            icon: ICONS.edit,
+            shortcut: 'F3',
+            onClick: () => openFuncionarioModal(func, 'dados'),
+          },
+          { divider: true },
+          {
+            label: func.ativo ? 'Desativar colaborador' : 'Reativar colaborador',
+            icon: ICONS.repeat,
+            danger: Boolean(func.ativo),
+            onClick: async () => {
+              try {
+                await saveFuncionario({ ...func, ativo: !func.ativo }, func.id);
+                showToast(
+                  `Colaborador ${!func.ativo ? 'reativado' : 'desativado'} com sucesso.`,
+                  'success'
+                );
+                await refreshDataAndRender(true);
+              } catch (err) {
+                showToast(err.message || 'Erro ao atualizar colaborador.', 'error');
+              }
+            },
+          },
+        ],
+      });
     });
   });
 
-  // 2 cliques na linha do colaborador abre modo de edição
+  // Clique simples seleciona a linha (F3 editar) e 2 cliques abre edição
   container.querySelectorAll('tr[data-func-row]').forEach((row) => {
+    row.addEventListener('click', (e) => {
+      if (e.target && e.target.closest('button, a, input, select')) return;
+      selectFuncRow(row.dataset.funcRow);
+    });
     bindDoubleClickEdit(row, () => {
       const func = state.funcionarios.find((f) => f.id === row.dataset.funcRow);
-      if (func) openFuncionarioModal(func);
+      if (func) openFuncionarioModal(func, 'dados');
     });
   });
 }
@@ -6464,16 +6669,19 @@ function openDevolucaoNotaModal(nota) {
   const func = nota.funcionario || {};
   const itens = nota.itens || [];
   if (itens.length === 0) {
-    showToast('Esta nota não possui itens para devolução.', 'warning');
+    showToast('Esta nota não possui itens para finalizar.', 'warning');
     return;
   }
   const matById = new Map((state.materiais || []).map((m) => [m.id, m]));
+  const alreadyFinalizada = Boolean(nota.finalizada);
 
   openModal({
-    title: `Devolução — Nota ${formatNotaNumero(nota.numero)}`,
+    title: alreadyFinalizada
+      ? `Ajustar Devolução — Nota ${formatNotaNumero(nota.numero)}`
+      : `Finalizar Nota ${formatNotaNumero(nota.numero)}`,
     subtitle: `${func.nome || 'Colaborador'}${
       func.cargo ? ` (${func.cargo})` : ''
-    } • Informe a quantidade devolvida à esquerda e confira foto e observações do item à direita.`,
+    } • Informe o que foi devolvido (o restante será registrado como consumido/gasto) e envie para Finalizadas.`,
     size: 'full',
     bodyHtml: `
       <form id="devolucao-form" class="nota-split-form">
@@ -6483,10 +6691,10 @@ function openDevolucaoNotaModal(nota) {
               <span class="field__label">Itens da Nota (${itens.length})</span>
               <div class="row-actions">
                 <button type="button" class="btn btn--xs btn--soft-success" id="btn-devolver-tudo">
-                  Devolver Tudo
+                  Tudo Devolvido
                 </button>
                 <button type="button" class="btn btn--xs btn--soft-neutral" id="btn-zerar-devolucao">
-                  Zerar
+                  Tudo Consumido (Gasto)
                 </button>
               </div>
             </div>
@@ -6534,7 +6742,7 @@ function openDevolucaoNotaModal(nota) {
                       <div class="devolucao-row__controls">
                         <div class="field" style="flex: 1; min-width: 150px;">
                           <label class="field__label" for="dev-qty-${idx}">
-                            Quantidade Devolvida (${escapeHtml(unit)})
+                            Quantidade Devolvida ao Estoque (${escapeHtml(unit)})
                           </label>
                           <input
                             type="number"
@@ -6556,12 +6764,12 @@ function openDevolucaoNotaModal(nota) {
             </div>
 
             <div class="field">
-              <label for="devolucao-obs" class="field__label">Observação da Devolução (opcional)</label>
+              <label for="devolucao-obs" class="field__label">Observação da Finalização / Devolução (opcional)</label>
               <textarea
                 id="devolucao-obs"
                 class="input textarea"
                 rows="3"
-                placeholder="Ex: 2 pás ficaram na frente de obra / fita isolante totalmente consumida..."
+                placeholder="Ex: Ferramentas devolvidas em bom estado / fita isolante e discos totalmente consumidos na obra..."
               >${escapeHtml(nota.devolucao_observacao || '')}</textarea>
             </div>
           </div>
@@ -6579,11 +6787,23 @@ function openDevolucaoNotaModal(nota) {
 
         <div id="devolucao-feedback" class="form-feedback"></div>
 
-        <div class="modal__footer nota-split__footer">
+        <div class="modal__footer modal__footer--split nota-split__footer">
           <button type="button" class="btn btn--secondary" id="devolucao-cancel">Cancelar</button>
-          <button type="submit" class="btn btn--success" id="devolucao-submit">
-            Salvar Devolução
-          </button>
+          <div class="row-actions">
+            ${
+              !alreadyFinalizada
+                ? `
+              <button type="button" class="btn btn--secondary" id="devolucao-save-partial" title="Salva apenas as quantidades devolvidas e mantém a nota aberta">
+                Salvar Parcial
+              </button>
+            `
+                : ''
+            }
+            <button type="submit" class="btn btn--success" id="devolucao-submit">
+              <span class="btn__icon">${ICONS.checkCircle}</span>
+              <span>${alreadyFinalizada ? 'Salvar Alterações' : 'Finalizar Nota'}</span>
+            </button>
+          </div>
         </div>
       </form>
     `,
@@ -6591,6 +6811,8 @@ function openDevolucaoNotaModal(nota) {
       modal.querySelector('#devolucao-cancel').addEventListener('click', () => closeModal());
       const rows = Array.from(modal.querySelectorAll('.devolucao-row'));
       const inspectorEl = modal.querySelector('#devolucao-inspector');
+      const partialBtn = modal.querySelector('#devolucao-save-partial');
+      const submitBtn = modal.querySelector('#devolucao-submit');
 
       const selectDevRow = (row) => {
         const idx = Number(row.dataset.devIdx);
@@ -6630,7 +6852,7 @@ function openDevolucaoNotaModal(nota) {
             return;
           }
 
-          const falta = Number(Math.max(0, saida - val).toFixed(2));
+          const consumido = Number(Math.max(0, saida - val).toFixed(2));
           const delta = Number((val - prev).toFixed(2));
           const summary = `Saída: ${formatNumber(saida)} / Volta: ${formatNumber(val)}`;
           const stockHint =
@@ -6644,23 +6866,23 @@ function openDevolucaoNotaModal(nota) {
                 )} ${escapeHtml(unit)} do estoque</span>`
               : '';
 
-          if (falta <= 0) {
+          if (consumido <= 0) {
             statusEl.innerHTML = `
-              <span class="status-pill status-pill--ok">${escapeHtml(summary)} • Devolvido</span>
+              <span class="status-pill status-pill--ok">${escapeHtml(summary)} • Tudo devolvido</span>
               ${stockHint}
             `;
           } else if (val > 0) {
             statusEl.innerHTML = `
-              <span class="status-pill status-pill--warning">${escapeHtml(
+              <span class="status-pill status-pill--info">${escapeHtml(
                 summary
-              )} • Falta: ${escapeHtml(formatNumber(falta))} ${escapeHtml(unit)}</span>
+              )} • Consumido/Restante: ${escapeHtml(formatNumber(consumido))} ${escapeHtml(unit)}</span>
               ${stockHint}
             `;
           } else {
             statusEl.innerHTML = `
               <span class="status-pill status-pill--muted">${escapeHtml(
                 summary
-              )} • Falta voltar</span>
+              )} • Consumido / gasto</span>
               ${stockHint}
             `;
           }
@@ -6687,10 +6909,8 @@ function openDevolucaoNotaModal(nota) {
 
       refreshStatuses();
 
-      modal.querySelector('#devolucao-form').addEventListener('submit', async (e) => {
-        e.preventDefault();
+      const executeSave = async (shouldFinalize) => {
         const fb = modal.querySelector('#devolucao-feedback');
-        const submitBtn = modal.querySelector('#devolucao-submit');
         fb.className = 'form-feedback';
         fb.textContent = '';
 
@@ -6714,25 +6934,86 @@ function openDevolucaoNotaModal(nota) {
         const observacao = modal.querySelector('#devolucao-obs').value;
 
         submitBtn.disabled = true;
-        submitBtn.textContent = 'Salvando...';
+        if (partialBtn) partialBtn.disabled = true;
+        submitBtn.textContent = shouldFinalize ? 'Finalizando...' : 'Salvando...';
 
         try {
           await registrarDevolucaoNotaSaida(nota.id, {
             itens: payloadItens,
             observacao,
+            finalizar: shouldFinalize,
           });
           state.expandedNotaIds.add(nota.id);
           closeModal();
           showToast(
-            `Devolução da Nota ${formatNotaNumero(nota.numero)} registrada e estoque atualizado!`,
+            shouldFinalize
+              ? `Nota ${formatNotaNumero(nota.numero)} finalizada e enviada para a aba Finalizadas!`
+              : `Devolução parcial da Nota ${formatNotaNumero(nota.numero)} salva e estoque atualizado!`,
             'success'
           );
           await refreshDataAndRender(true);
         } catch (err) {
           fb.className = 'form-feedback form-feedback--error';
-          fb.textContent = err.message || 'Erro ao registrar devolução.';
+          fb.textContent = err.message || 'Erro ao finalizar nota.';
           submitBtn.disabled = false;
-          submitBtn.textContent = 'Salvar Devolução';
+          if (partialBtn) partialBtn.disabled = false;
+          submitBtn.innerHTML = `<span class="btn__icon">${ICONS.checkCircle}</span><span>${
+            alreadyFinalizada ? 'Salvar Alterações' : 'Finalizar Nota'
+          }</span>`;
+        }
+      };
+
+      if (partialBtn) {
+        partialBtn.addEventListener('click', () => executeSave(false));
+      }
+
+      modal.querySelector('#devolucao-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        executeSave(alreadyFinalizada ? false : true);
+      });
+    },
+  });
+}
+
+function openConfirmarReabrirNotaModal(nota) {
+  if (!nota) return;
+  const func = nota.funcionario || {};
+
+  openModal({
+    title: `Reabrir Nota ${formatNotaNumero(nota.numero)}?`,
+    subtitle: 'A nota sairá de Finalizadas e voltará para a aba Notas Assinadas.',
+    size: 'sm',
+    bodyHtml: `
+      <p class="confirm-text">
+        Deseja mover a nota <strong>${escapeHtml(formatNotaNumero(nota.numero))}</strong>
+        de <strong>${escapeHtml(func.nome || 'Colaborador')}</strong> de volta para <strong>Notas Assinadas</strong>?
+      </p>
+      <div id="reabrir-fb" class="form-feedback"></div>
+      <div class="modal__footer">
+        <button type="button" class="btn btn--secondary" id="reabrir-cancel">Cancelar</button>
+        <button type="button" class="btn btn--primary" id="reabrir-confirm">Sim, Reabrir</button>
+      </div>
+    `,
+    onMount(modal) {
+      modal.querySelector('#reabrir-cancel').addEventListener('click', () => closeModal());
+      modal.querySelector('#reabrir-confirm').addEventListener('click', async () => {
+        const btn = modal.querySelector('#reabrir-confirm');
+        const fb = modal.querySelector('#reabrir-fb');
+        btn.disabled = true;
+        btn.textContent = 'Reabrindo...';
+        try {
+          await atualizarStatusFinalizadaNota(nota.id, false);
+          closeModal();
+          showToast(
+            `Nota ${formatNotaNumero(nota.numero)} reaberta em Notas Assinadas.`,
+            'success'
+          );
+          await refreshDataAndRender(true);
+        } catch (err) {
+          fb.className = 'form-feedback form-feedback--error';
+          fb.textContent = err.message || 'Não foi possível reabrir a nota.';
+          btn.disabled = false;
+          btn.textContent = 'Sim, Reabrir';
         }
       });
     },
@@ -7843,80 +8124,529 @@ function handleDeleteMaterial(material) {
   });
 }
 
-function openFuncionarioModal(existing = null) {
+function buildFuncionarioHistoryFromState(funcId) {
+  if (!funcId) return [];
+  const records = [];
+
+  (state.saidas || [])
+    .filter((nota) => nota.funcionario_id === funcId)
+    .forEach((nota) => {
+      const ret = getNotaReturnSummary(nota);
+      const statusType = nota.finalizada
+        ? 'finalizada'
+        : nota.continua
+        ? 'continuo'
+        : nota.assinada
+        ? 'assinada'
+        : 'nao_assinada';
+      const statusLabel = nota.finalizada
+        ? ret.isFullyReturned
+          ? 'Finalizada • Devolvido'
+          : ret.totalVolta > 0
+          ? 'Finalizada • Parcial / Consumido'
+          : 'Finalizada • Consumido'
+        : nota.continua
+        ? 'Contínuo'
+        : nota.assinada
+        ? 'Assinada'
+        : 'Não assinada';
+
+      records.push({
+        id: `mat-nota-${nota.id}`,
+        origem: 'material',
+        notaId: nota.id,
+        notaRef: nota,
+        numeroLabel: formatNotaNumero(nota.numero),
+        data: nota.data_saida || nota.created_at,
+        statusType,
+        statusLabel,
+        finalizada: Boolean(nota.finalizada),
+        finalizada_em: nota.finalizada_em || null,
+        continua: Boolean(nota.continua),
+        assinada: Boolean(nota.assinada),
+        kit_nome: null,
+        observacao: nota.observacao || null,
+        devolucao_observacao: nota.devolucao_observacao || null,
+        foto_url: nota.foto_assinatura_url || null,
+        autorNome:
+          (nota.registrado_por_profile && nota.registrado_por_profile.nome) || null,
+        itens: (nota.itens || []).map((item) => {
+          const mat = item.material || {};
+          const saida = Number(item.quantidade) || 0;
+          const volta = Math.min(saida, Math.max(0, Number(item.quantidade_devolvida) || 0));
+          return {
+            nome: mat.nome || 'Material removido',
+            marca: mat.marca || null,
+            codigo: mat.codigo || null,
+            unidade: mat.unidade || 'un',
+            quantidade: saida,
+            quantidade_devolvida: volta,
+            observacao: item.observacao || null,
+          };
+        }),
+      });
+    });
+
+  (state.epiSaidas || [])
+    .filter((nota) => nota.funcionario_id === funcId)
+    .forEach((nota) => {
+      records.push({
+        id: `epi-nota-${nota.id}`,
+        origem: 'epi',
+        notaId: nota.id,
+        notaRef: nota,
+        numeroLabel: `EPI #${String(nota.numero || 0).padStart(4, '0')}`,
+        data: nota.data_saida || nota.created_at,
+        statusType: 'epi',
+        statusLabel: nota.kit_nome ? `SMS • Kit: ${nota.kit_nome}` : 'SMS / EPI',
+        finalizada: false,
+        finalizada_em: null,
+        continua: false,
+        assinada: true,
+        kit_nome: nota.kit_nome || null,
+        observacao: nota.observacao || null,
+        devolucao_observacao: null,
+        foto_url: nota.foto_assinatura_url || null,
+        autorNome:
+          (nota.registrado_por_profile && nota.registrado_por_profile.nome) || null,
+        itens: (nota.itens || []).map((item) => {
+          const epi = item.epi || {};
+          return {
+            nome: `${epi.nome || 'EPI removido'}${epi.tamanho ? ` (${epi.tamanho})` : ''}`,
+            marca: epi.marca || null,
+            codigo: epi.ca ? `CA ${epi.ca}` : epi.codigo || null,
+            unidade: epi.unidade || 'un',
+            quantidade: Number(item.quantidade) || 0,
+            quantidade_devolvida: 0,
+            observacao: item.observacao || null,
+          };
+        }),
+      });
+    });
+
+  return records.sort((a, b) => compareByDateTimeDesc(a, b, 'data'));
+}
+
+function openFuncionarioModal(existing = null, initialTab = 'dados') {
   const isEdit = Boolean(existing);
+  const funcTabs = ['dados', 'historico'];
+  let activeTab = isEdit && funcTabs.includes(initialTab) ? initialTab : 'dados';
+  let historyFilter = 'all'; // 'all' | 'material' | 'epi' | 'em_posse' | 'finalizadas'
+  const historyRecords = isEdit ? buildFuncionarioHistoryFromState(existing.id) : [];
 
   openModal({
-    title: isEdit ? 'Editar Colaborador' : 'Novo Colaborador',
-    subtitle: 'Colaboradores ativos aparecem disponíveis na seleção ao registrar uma Saída.',
+    title: isEdit ? existing.nome : 'Novo Colaborador',
+    subtitle: isEdit
+      ? `${[existing.cargo, existing.setor, existing.matricula].filter(Boolean).join(' • ') || 'Colaborador cadastrado'} • ${
+          existing.ativo ? 'Ativo' : 'Inativo'
+        }`
+      : 'Colaboradores ativos aparecem disponíveis na seleção ao registrar uma Saída.',
     size: 'full',
     bodyHtml: `
-      <form id="func-form" class="form-stack fullscreen-form">
-        <div class="field">
-          <label for="func-nome" class="field__label">Nome Completo *</label>
-          <input
-            type="text"
-            id="func-nome"
-            class="input"
-            placeholder="Ex: João Pedro da Silva"
-            value="${escapeHtml(existing ? existing.nome : '')}"
-            required
-          />
-        </div>
+      <div class="fullscreen-form" id="func-modal-shell">
+        ${
+          isEdit
+            ? `
+          <div class="top-tabs top-tabs--modal" role="tablist" aria-label="Seções do Colaborador">
+            <button
+              type="button"
+              role="tab"
+              class="top-tab ${activeTab === 'dados' ? 'top-tab--active' : ''}"
+              data-func-tab="dados"
+              aria-selected="${activeTab === 'dados'}"
+            >
+              Dados
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="top-tab ${activeTab === 'historico' ? 'top-tab--active' : ''}"
+              data-func-tab="historico"
+              aria-selected="${activeTab === 'historico'}"
+            >
+              Histórico
+              <span class="count-pill">${historyRecords.length}</span>
+            </button>
+          </div>
+        `
+            : ''
+        }
 
-        <div class="form-row">
-          <div class="field">
-            <label for="func-matricula" class="field__label">Matrícula / ID</label>
-            <input
-              type="text"
-              id="func-matricula"
-              class="input mono"
-              placeholder="Ex: FUNC-042"
-              value="${escapeHtml(existing ? existing.matricula || '' : '')}"
-            />
+        <div id="func-tab-content" class="modal-tab-content">
+          <div id="func-panel-dados" class="modal-tab-pane" ${
+            activeTab !== 'dados' ? 'hidden' : ''
+          }>
+            <form id="func-form" class="form-stack modal-tab-form">
+              <div class="field">
+                <label for="func-nome" class="field__label">Nome Completo *</label>
+                <input
+                  type="text"
+                  id="func-nome"
+                  class="input"
+                  placeholder="Ex: João Pedro da Silva"
+                  value="${escapeHtml(existing ? existing.nome : '')}"
+                  required
+                />
+              </div>
+
+              <div class="form-row">
+                <div class="field">
+                  <label for="func-matricula" class="field__label">Matrícula / ID</label>
+                  <input
+                    type="text"
+                    id="func-matricula"
+                    class="input mono"
+                    placeholder="Ex: FUNC-042"
+                    value="${escapeHtml(existing ? existing.matricula || '' : '')}"
+                  />
+                </div>
+
+                <div class="field">
+                  <label for="func-cargo" class="field__label">Cargo / Função</label>
+                  <input
+                    type="text"
+                    id="func-cargo"
+                    class="input"
+                    list="employee-role-list"
+                    placeholder="Ex: Encarregado"
+                    value="${escapeHtml(existing ? existing.cargo || '' : '')}"
+                  />
+                  <datalist id="employee-role-list">
+                    ${EMPLOYEE_ROLE_SUGGESTIONS.map(
+                      (r) => `<option value="${escapeHtml(r)}"></option>`
+                    ).join('')}
+                  </datalist>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="func-setor" class="field__label">Setor / Departamento</label>
+                <input
+                  type="text"
+                  id="func-setor"
+                  class="input"
+                  placeholder="Ex: Manutenção, Obra, Elétrica, SESMT"
+                  value="${escapeHtml(existing ? existing.setor || '' : '')}"
+                />
+              </div>
+
+              <div id="func-feedback" class="form-feedback"></div>
+
+              <div class="modal__footer">
+                <button type="button" class="btn btn--secondary" id="func-cancel">Cancelar</button>
+                <button type="submit" class="btn btn--primary" id="func-submit">
+                  ${isEdit ? 'Salvar Alterações' : 'Cadastrar Colaborador'}
+                </button>
+              </div>
+            </form>
           </div>
 
-          <div class="field">
-            <label for="func-cargo" class="field__label">Cargo / Função</label>
-            <input
-              type="text"
-              id="func-cargo"
-              class="input"
-              list="employee-role-list"
-              placeholder="Ex: Encarregado"
-              value="${escapeHtml(existing ? existing.cargo || '' : '')}"
-            />
-            <datalist id="employee-role-list">
-              ${EMPLOYEE_ROLE_SUGGESTIONS.map(
-                (r) => `<option value="${escapeHtml(r)}"></option>`
-              ).join('')}
-            </datalist>
-          </div>
+          ${
+            isEdit
+              ? `
+            <div id="func-panel-historico" class="modal-tab-pane" ${
+              activeTab !== 'historico' ? 'hidden' : ''
+            }>
+              <div id="func-history-body" class="material-history-view"></div>
+              <div class="modal__footer">
+                <button type="button" class="btn btn--secondary" id="func-hist-close">Fechar</button>
+              </div>
+            </div>
+          `
+              : ''
+          }
         </div>
-
-        <div class="field">
-          <label for="func-setor" class="field__label">Setor / Departamento</label>
-          <input
-            type="text"
-            id="func-setor"
-            class="input"
-            placeholder="Ex: Manutenção, Obra, Elétrica, SESMT"
-            value="${escapeHtml(existing ? existing.setor || '' : '')}"
-          />
-        </div>
-
-        <div id="func-feedback" class="form-feedback"></div>
-
-        <div class="modal__footer">
-          <button type="button" class="btn btn--secondary" id="func-cancel">Cancelar</button>
-          <button type="submit" class="btn btn--primary" id="func-submit">
-            ${isEdit ? 'Salvar Alterações' : 'Cadastrar Colaborador'}
-          </button>
-        </div>
-      </form>
+      </div>
     `,
     onMount(modal) {
-      modal.querySelector('#func-cancel').addEventListener('click', closeModal);
+      const dadosPane = modal.querySelector('#func-panel-dados');
+      const histPane = modal.querySelector('#func-panel-historico');
+      const tabContent = modal.querySelector('#func-tab-content');
+      const histBody = modal.querySelector('#func-history-body');
+
+      const renderHistory = () => {
+        if (!histBody) return;
+        const matRecords = historyRecords.filter((r) => r.origem === 'material');
+        const epiRecords = historyRecords.filter((r) => r.origem === 'epi');
+        const emPosseRecords = matRecords.filter((r) => !r.finalizada);
+        const finalizadasRecords = matRecords.filter((r) => r.finalizada);
+
+        const filtered = historyRecords.filter((r) => {
+          if (historyFilter === 'material') return r.origem === 'material';
+          if (historyFilter === 'epi') return r.origem === 'epi';
+          if (historyFilter === 'em_posse') return r.origem === 'material' && !r.finalizada;
+          if (historyFilter === 'finalizadas') return r.origem === 'material' && r.finalizada;
+          return true;
+        });
+
+        const totalMatItens = matRecords.reduce((acc, r) => acc + r.itens.length, 0);
+        const totalEpiItens = epiRecords.reduce((acc, r) => acc + r.itens.length, 0);
+
+        histBody.innerHTML = `
+          <div class="material-history-stats">
+            <div class="material-history-stat">
+              <span class="material-history-stat__label">Total de Registros</span>
+              <strong class="material-history-stat__val mono">${historyRecords.length}</strong>
+            </div>
+            <div class="material-history-stat">
+              <span class="material-history-stat__label">Notas de Materiais</span>
+              <strong class="material-history-stat__val mono">${matRecords.length} <span class="cell-secondary" style="font-size:12px;font-weight:500;">(${totalMatItens} itens)</span></strong>
+            </div>
+            <div class="material-history-stat">
+              <span class="material-history-stat__label">Saídas de EPI (SMS)</span>
+              <strong class="material-history-stat__val mono">${epiRecords.length} <span class="cell-secondary" style="font-size:12px;font-weight:500;">(${totalEpiItens} EPIs)</span></strong>
+            </div>
+            <div class="material-history-stat">
+              <span class="material-history-stat__label">Em Posse / Aberto</span>
+              <strong class="material-history-stat__val mono">${emPosseRecords.length}</strong>
+            </div>
+          </div>
+
+          <div class="material-history-filters">
+            <button type="button" class="btn btn--xs ${
+              historyFilter === 'all' ? 'btn--primary' : 'btn--secondary'
+            }" data-func-hist-filter="all">Tudo (${historyRecords.length})</button>
+            <button type="button" class="btn btn--xs ${
+              historyFilter === 'material' ? 'btn--primary' : 'btn--secondary'
+            }" data-func-hist-filter="material">Materiais (${matRecords.length})</button>
+            <button type="button" class="btn btn--xs ${
+              historyFilter === 'epi' ? 'btn--primary' : 'btn--secondary'
+            }" data-func-hist-filter="epi">EPIs / SMS (${epiRecords.length})</button>
+            <button type="button" class="btn btn--xs ${
+              historyFilter === 'em_posse' ? 'btn--primary' : 'btn--secondary'
+            }" data-func-hist-filter="em_posse">Em posse (${emPosseRecords.length})</button>
+            <button type="button" class="btn btn--xs ${
+              historyFilter === 'finalizadas' ? 'btn--primary' : 'btn--secondary'
+            }" data-func-hist-filter="finalizadas">Finalizadas (${finalizadasRecords.length})</button>
+          </div>
+
+          ${
+            filtered.length === 0
+              ? `
+            <div class="empty-state">
+              <div class="empty-state__icon">${ICONS.receipt}</div>
+              <h3>Nenhum registro encontrado</h3>
+              <p>${
+                historyRecords.length === 0
+                  ? 'Este colaborador ainda não possui saídas de materiais ou entregas de EPI vinculadas.'
+                  : 'Nenhum registro corresponde ao filtro selecionado.'
+              }</p>
+            </div>
+          `
+              : `
+            <div class="func-history-list">
+              ${filtered
+                .map((rec) => {
+                  const statusPillClass =
+                    rec.origem === 'epi'
+                      ? 'status-pill--info'
+                      : rec.statusType === 'finalizada'
+                      ? 'status-pill--ok'
+                      : rec.statusType === 'continuo'
+                      ? 'status-pill--info'
+                      : rec.statusType === 'assinada'
+                      ? 'status-pill--ok'
+                      : 'status-pill--warning';
+
+                  return `
+                    <article class="func-history-card">
+                      <div class="func-history-card__head">
+                        <div class="func-history-card__head-left">
+                          <span class="nota-num mono">${escapeHtml(rec.numeroLabel)}</span>
+                          <span class="status-pill ${statusPillClass}">${escapeHtml(
+                    rec.statusLabel
+                  )}</span>
+                          <span class="cell-secondary mono">${escapeHtml(
+                            formatDateTime(rec.data)
+                          )}</span>
+                        </div>
+                        <div class="row-actions">
+                          ${
+                            rec.foto_url
+                              ? `
+                            <button type="button" class="btn btn--xs btn--soft-neutral" data-func-hist-photo="${escapeHtml(
+                              rec.id
+                            )}">
+                              <span class="btn__icon">${ICONS.camera}</span>
+                              <span>Foto</span>
+                            </button>
+                          `
+                              : ''
+                          }
+                          ${
+                            rec.origem === 'material'
+                              ? `
+                            <button type="button" class="btn btn--xs btn--secondary" data-func-hist-open-nota="${escapeHtml(
+                              rec.notaId
+                            )}">
+                              <span class="btn__icon">${ICONS.receipt}</span>
+                              <span>Abrir Nota</span>
+                            </button>
+                          `
+                              : ''
+                          }
+                        </div>
+                      </div>
+
+                      <ul class="func-history-card__items">
+                        ${rec.itens
+                          .map((it) => {
+                            const hasReturnInfo =
+                              rec.origem === 'material' &&
+                              (it.quantidade_devolvida > 0 || rec.finalizada);
+                            const consumido = Number(
+                              Math.max(0, it.quantidade - it.quantidade_devolvida).toFixed(2)
+                            );
+                            return `
+                              <li class="func-history-item-row">
+                                <div class="func-history-item-row__name">
+                                  <span class="name-with-badge">
+                                    <strong>${escapeHtml(it.nome)}</strong>
+                                    ${renderMarcaInline(it.marca)}
+                                  </span>
+                                  ${
+                                    it.codigo
+                                      ? `<span class="mono cell-secondary">${escapeHtml(
+                                          it.codigo
+                                        )}</span>`
+                                      : ''
+                                  }
+                                  ${
+                                    it.observacao
+                                      ? `<span class="cell-secondary">Obs.: ${escapeHtml(
+                                          it.observacao
+                                        )}</span>`
+                                      : ''
+                                  }
+                                </div>
+                                <div class="func-history-item-row__qty mono text-nowrap">
+                                  ${
+                                    hasReturnInfo
+                                      ? `<span>Saída: <strong>${escapeHtml(
+                                          formatNumber(it.quantidade)
+                                        )}</strong> • Volta: <strong>${escapeHtml(
+                                          formatNumber(it.quantidade_devolvida)
+                                        )}</strong>${
+                                          rec.finalizada && consumido > 0
+                                            ? ` • Consumido: <strong>${escapeHtml(
+                                                formatNumber(consumido)
+                                              )}</strong>`
+                                            : ''
+                                        } <span class="unit-label">${escapeHtml(
+                                          it.unidade
+                                        )}</span></span>`
+                                      : `<span class="qty-chip qty-chip--out">-${escapeHtml(
+                                          formatNumber(it.quantidade)
+                                        )} ${escapeHtml(it.unidade)}</span>`
+                                  }
+                                </div>
+                              </li>
+                            `;
+                          })
+                          .join('')}
+                      </ul>
+
+                      ${
+                        rec.observacao || rec.devolucao_observacao || rec.autorNome
+                          ? `
+                        <div class="func-history-card__foot">
+                          ${
+                            rec.autorNome
+                              ? `<span><strong>Registrado por:</strong> ${escapeHtml(
+                                  rec.autorNome
+                                )}</span>`
+                              : ''
+                          }
+                          ${
+                            rec.finalizada && rec.finalizada_em
+                              ? `<span><strong>Finalizada em:</strong> ${escapeHtml(
+                                  formatDateTime(rec.finalizada_em)
+                                )}</span>`
+                              : ''
+                          }
+                          ${
+                            rec.observacao
+                              ? `<span><strong>Obs.:</strong> ${escapeHtml(rec.observacao)}</span>`
+                              : ''
+                          }
+                          ${
+                            rec.devolucao_observacao
+                              ? `<span><strong>Obs. Finalização:</strong> ${escapeHtml(
+                                  rec.devolucao_observacao
+                                )}</span>`
+                              : ''
+                          }
+                        </div>
+                      `
+                          : ''
+                      }
+                    </article>
+                  `;
+                })
+                .join('')}
+            </div>
+          `
+          }
+        `;
+
+        histBody.querySelectorAll('[data-func-hist-filter]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            historyFilter = btn.dataset.funcHistFilter;
+            renderHistory();
+          });
+        });
+
+        histBody.querySelectorAll('[data-func-hist-open-nota]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const nota = state.saidas.find((n) => n.id === btn.dataset.funcHistOpenNota);
+            if (nota) openNotaSaidaModal(nota);
+          });
+        });
+
+        histBody.querySelectorAll('[data-func-hist-photo]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const rec = historyRecords.find((r) => r.id === btn.dataset.funcHistPhoto);
+            if (rec && rec.foto_url) {
+              openPhotosLightboxModal([rec.foto_url], `Foto — ${rec.numeroLabel}`);
+            }
+          });
+        });
+      };
+
+      const switchFuncTab = (nextTab, dir = null) => {
+        if (!isEdit || nextTab === activeTab) return;
+        activeTab = nextTab;
+        modal.querySelectorAll('[data-func-tab]').forEach((b) => {
+          const on = b.dataset.funcTab === activeTab;
+          b.classList.toggle('top-tab--active', on);
+          b.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+        if (dadosPane) dadosPane.hidden = activeTab !== 'dados';
+        if (histPane) histPane.hidden = activeTab !== 'historico';
+        if (dir && tabContent) applyTabSlideAnimation(tabContent, dir);
+        if (activeTab === 'historico') renderHistory();
+      };
+
+      if (isEdit) {
+        modal.querySelectorAll('[data-func-tab]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const next = btn.dataset.funcTab;
+            const dir = funcTabs.indexOf(next) > funcTabs.indexOf(activeTab) ? 'left' : 'right';
+            switchFuncTab(next, dir);
+          });
+        });
+        bindSwipeTabs(tabContent, {
+          tabs: funcTabs,
+          getCurrentTab: () => activeTab,
+          allowInsideModal: true,
+          onChangeTab: (next, dir) => switchFuncTab(next, dir),
+        });
+        const histCloseBtn = modal.querySelector('#func-hist-close');
+        if (histCloseBtn) histCloseBtn.addEventListener('click', () => closeModal());
+        if (activeTab === 'historico') renderHistory();
+      }
+
+      modal.querySelector('#func-cancel').addEventListener('click', () => closeModal());
       modal.querySelector('#func-form').addEventListener('submit', async (e) => {
         e.preventDefault();
         const feedback = modal.querySelector('#func-feedback');
