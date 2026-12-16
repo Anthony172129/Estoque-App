@@ -57,11 +57,14 @@ import {
   updateCatalogFoto,
   atualizarAssinaturaNota,
   listEpiBundle,
+  listEpisReadOnly,
+  listProducaoRequisicoes,
   listMaterialHistory,
   listCategoriasBundle,
 } from './dataService.js';
 import { renderEpiView, handleEpiShortcut } from './epiView.js';
 import { renderRelatorioView } from './relatorioView.js';
+import { renderProducaoView, handleProducaoShortcut } from './producaoView.js';
 import {
   getCategoriasByEscopo,
   resolveItemCategoria,
@@ -98,11 +101,29 @@ import {
 
 const SIDENAV_EXPANDED_KEY = 'estoque_app_sidenav_expanded';
 
+function getTodayLocalDateKey(date = new Date()) {
+  const d = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(d.getTime())) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function getCurrentLocalMonthKey(date = new Date()) {
+  return getTodayLocalDateKey(date).slice(0, 7);
+}
+
+const INITIAL_TODAY_KEY = getTodayLocalDateKey();
+const INITIAL_MONTH_KEY = getCurrentLocalMonthKey();
+
 const state = {
   user: null,
   authTab: 'login', // 'login' | 'signup'
-  route: 'saidas', // 'saidas' | 'estoque' | 'epi' | 'funcionarios' | 'relatorio' | 'configuracoes'
+  route: 'saidas', // 'saidas' | 'producao' | 'estoque' | 'epi' | 'funcionarios' | 'relatorio' | 'configuracoes'
   saidasSubTab: 'nao_assinadas', // 'nao_assinadas' | 'assinadas' | 'continuo' | 'finalizadas'
+  producaoSubTab: 'requisicoes', // 'requisicoes' | 'estoque' | 'colaboradores'
+  producaoEstoqueSubTab: 'materiais', // 'materiais' | 'epis'
   estoqueSubTab: 'materiais', // 'materiais' | 'entradas'
   epiSubTab: 'catalogo', // 'catalogo' | 'kits' | 'saidas' | 'gastos'
   sidenavExpanded: localStorage.getItem(SIDENAV_EXPANDED_KEY) === 'true',
@@ -137,6 +158,9 @@ const state = {
   epiPrecosFotosReady: true,
   epiItemFotoObsReady: true,
   expandedEpiNotaIds: new Set(),
+  requisicoes: [],
+  requisicoesSchemaReady: true,
+  expandedReqIds: new Set(),
   categorias: [],
   categoriasSchemaReady: true,
   expandedMaterialCatIds: new Set(),
@@ -151,6 +175,16 @@ const state = {
   filters: {
     saidasSearch: '',
     saidasFuncionario: 'all',
+    saidasDateMode: 'all', // 'all' | 'today' | 'day' | 'month' | 'range'
+    saidasDateValue: INITIAL_TODAY_KEY,
+    saidasMonthValue: INITIAL_MONTH_KEY,
+    saidasDateStart: INITIAL_TODAY_KEY,
+    saidasDateEnd: INITIAL_TODAY_KEY,
+    finalizadasDateMode: 'today', // Padrão sempre 'today' (dia atual) para Notas Finalizadas
+    finalizadasDateValue: INITIAL_TODAY_KEY,
+    finalizadasMonthValue: INITIAL_MONTH_KEY,
+    finalizadasDateStart: INITIAL_TODAY_KEY,
+    finalizadasDateEnd: INITIAL_TODAY_KEY,
     estoqueSearch: '',
     estoqueStatus: 'all',
     estoqueCategoriaId: 'all',
@@ -163,6 +197,14 @@ const state = {
     epiCategoriaId: 'all',
     epiSubcategoriaId: null,
     epiSaidasSearch: '',
+    reqSearch: '',
+    reqStatus: 'all',
+    prodEstoqueSearch: '',
+    prodEstoqueStatus: 'all',
+    prodEstoqueCatId: 'all',
+    prodEstoqueSubId: null,
+    prodColabSearch: '',
+    prodColabEncarregado: 'all',
   },
 };
 
@@ -281,7 +323,7 @@ function openPwaInstallGuideModal() {
 function initPwaSupport() {
   if ('serviceWorker' in navigator) {
     const registerSw = () => {
-      navigator.serviceWorker.register('./sw.js').catch(() => {
+      navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {
         // Silencioso em ambientes que não suportam SW
       });
     };
@@ -344,7 +386,15 @@ function parseRouteFromHash() {
   const hash = (window.location.hash || '').replace(/^#\/?/, '').trim();
   if (hash === 'colaboradores') return 'funcionarios';
   if (hash === 'sms') return 'epi';
-  const valid = ['saidas', 'estoque', 'epi', 'funcionarios', 'relatorio', 'configuracoes'];
+  const valid = [
+    'saidas',
+    'producao',
+    'estoque',
+    'epi',
+    'funcionarios',
+    'relatorio',
+    'configuracoes',
+  ];
   return valid.includes(hash) ? hash : 'saidas';
 }
 
@@ -594,6 +644,15 @@ function initKeyboardShortcuts() {
           });
         }
         break;
+      case 'producao':
+        if (hasPermission(state.user.cargo, 'accessProducao')) {
+          handleProducaoShortcut(e.key, {
+            state,
+            onRefresh: (silent = false) => refreshDataAndRender(silent),
+            onOpenColaborador: (func, tab, opts) => openFuncionarioModal(func, tab, opts),
+          });
+        }
+        break;
       default:
         break;
     }
@@ -660,6 +719,7 @@ async function loadAllData() {
   state.loading = true;
   try {
     const canSeeEpi = state.user && hasPermission(state.user.cargo, 'accessEpi');
+    const canSeeProducao = state.user && hasPermission(state.user.cargo, 'accessProducao');
     const [
       materiais,
       funcionarios,
@@ -667,7 +727,9 @@ async function loadAllData() {
       notasResult,
       profiles,
       epiBundle,
+      episReadOnly,
       catBundle,
+      reqBundle,
     ] = await Promise.all([
       listMateriais(),
       listFuncionarios(),
@@ -685,7 +747,11 @@ async function loadAllData() {
             precosFotosReady: true,
             itemFotoObsReady: true,
           }),
+      !canSeeEpi && canSeeProducao ? listEpisReadOnly() : Promise.resolve([]),
       listCategoriasBundle(),
+      canSeeProducao
+        ? listProducaoRequisicoes()
+        : Promise.resolve({ requisicoes: [], schemaReady: true }),
     ]);
     state.materiais = materiais;
     state.funcionarios = funcionarios;
@@ -697,13 +763,15 @@ async function loadAllData() {
     state.finalizadaSupported = notasResult.finalizadaSupported !== false;
     state.itemFotoObsSupported = notasResult.itemFotoObsSupported !== false;
     state.profiles = profiles;
-    state.epis = epiBundle.epis || [];
+    state.epis = canSeeEpi ? epiBundle.epis || [] : episReadOnly || [];
     state.epiEntradas = epiBundle.entradas || [];
     state.epiKits = epiBundle.kits || [];
     state.epiSaidas = epiBundle.saidas || [];
     state.epiSchemaReady = epiBundle.schemaReady !== false;
     state.epiPrecosFotosReady = epiBundle.precosFotosReady !== false;
     state.epiItemFotoObsReady = epiBundle.itemFotoObsReady !== false;
+    state.requisicoes = reqBundle.requisicoes || [];
+    state.requisicoesSchemaReady = reqBundle.schemaReady !== false;
     state.categorias = catBundle.categorias || [];
     state.categoriasSchemaReady = catBundle.schemaReady !== false;
 
@@ -743,7 +811,12 @@ function renderApp() {
   }
 
   const canSeeEpi = hasPermission(state.user.cargo, 'accessEpi');
+  const canSeeProducao = hasPermission(state.user.cargo, 'accessProducao');
   if (state.route === 'epi' && !canSeeEpi) {
+    state.route = 'saidas';
+    window.location.hash = '#saidas';
+  }
+  if (state.route === 'producao' && !canSeeProducao) {
     state.route = 'saidas';
     window.location.hash = '#saidas';
   }
@@ -774,6 +847,7 @@ function renderApp() {
 
         <nav class="sidenav__nav">
           ${renderNavItem('saidas', 'Saídas', ICONS.saidas)}
+          ${canSeeProducao ? renderNavItem('producao', 'Produção', ICONS.producao) : ''}
           ${renderNavItem('estoque', 'Estoque', ICONS.estoque)}
           ${canSeeEpi ? renderNavItem('epi', 'SMS', ICONS.epi) : ''}
           ${renderNavItem('funcionarios', 'Colaboradores', ICONS.funcionarios)}
@@ -883,6 +957,8 @@ function getRouteTitle(route) {
   switch (route) {
     case 'saidas':
       return 'Saídas';
+    case 'producao':
+      return 'Produção';
     case 'estoque':
       return 'Estoque';
     case 'epi':
@@ -969,6 +1045,8 @@ async function handleLogout() {
     state.epiKits = [];
     state.epiSaidas = [];
     state.expandedEpiNotaIds.clear();
+    state.requisicoes = [];
+    state.expandedReqIds.clear();
     state.categorias = [];
     state.expandedMaterialCatIds.clear();
     state.expandedEpiCatIds.clear();
@@ -996,6 +1074,17 @@ function renderMainView() {
   switch (state.route) {
     case 'saidas':
       renderSaidasView(container);
+      break;
+    case 'producao':
+      if (hasPermission(state.user.cargo, 'accessProducao')) {
+        renderProducaoView(container, {
+          state,
+          onRefresh: (silent = false) => refreshDataAndRender(silent),
+          onOpenColaborador: (func, tab, opts) => openFuncionarioModal(func, tab, opts),
+        });
+      } else {
+        renderSaidasView(container);
+      }
       break;
     case 'estoque':
       renderEstoqueView(container);
@@ -1371,6 +1460,60 @@ function buildNotaPreview(notaOrItens) {
   return extra > 0 ? `${names} +${extra}` : names;
 }
 
+function getSaidasDateFilterState(isFinalizadas) {
+  return isFinalizadas
+    ? {
+        modeKey: 'finalizadasDateMode',
+        dayKey: 'finalizadasDateValue',
+        monthKey: 'finalizadasMonthValue',
+        startKey: 'finalizadasDateStart',
+        endKey: 'finalizadasDateEnd',
+      }
+    : {
+        modeKey: 'saidasDateMode',
+        dayKey: 'saidasDateValue',
+        monthKey: 'saidasMonthValue',
+        startKey: 'saidasDateStart',
+        endKey: 'saidasDateEnd',
+      };
+}
+
+function matchesSaidaDateFilter(nota, isFinalizadas) {
+  const keys = getSaidasDateFilterState(isFinalizadas);
+  const mode = state.filters[keys.modeKey] || (isFinalizadas ? 'today' : 'all');
+  if (mode === 'all') return true;
+
+  const rawDate = isFinalizadas ? nota.finalizada_em || nota.data_saida : nota.data_saida;
+  const noteDay = getTodayLocalDateKey(rawDate);
+  if (!noteDay) return false;
+
+  if (mode === 'today') {
+    return noteDay === getTodayLocalDateKey();
+  }
+  if (mode === 'day') {
+    const targetDay = state.filters[keys.dayKey] || getTodayLocalDateKey();
+    return noteDay === targetDay;
+  }
+  if (mode === 'month') {
+    const targetMonth = state.filters[keys.monthKey] || getCurrentLocalMonthKey();
+    return noteDay.startsWith(targetMonth);
+  }
+  if (mode === 'range') {
+    const start = state.filters[keys.startKey] || '';
+    const end = state.filters[keys.endKey] || '';
+    if (start && noteDay < start) return false;
+    if (end && noteDay > end) return false;
+    return true;
+  }
+  return true;
+}
+
+function formatBrDateFromIsoKey(isoKey) {
+  if (!isoKey || isoKey.length < 10) return '';
+  const [y, m, d] = isoKey.slice(0, 10).split('-');
+  return `${d}/${m}/${y}`;
+}
+
 function renderSaidasView(container, slideDirection = null) {
   closeRowActionMenu();
   const notas = state.saidas || [];
@@ -1387,20 +1530,30 @@ function renderSaidasView(container, slideDirection = null) {
   const activeTab = validTabs.includes(state.saidasSubTab)
     ? state.saidasSubTab
     : 'nao_assinadas';
+  const isFinalizadasTab = activeTab === 'finalizadas';
   const baseList =
     activeTab === 'assinadas'
       ? assinadas
       : activeTab === 'continuo'
       ? continuas
-      : activeTab === 'finalizadas'
+      : isFinalizadasTab
       ? finalizadas
       : naoAssinadas;
+
+  const dateKeys = getSaidasDateFilterState(isFinalizadasTab);
+  const dateMode = state.filters[dateKeys.modeKey] || (isFinalizadasTab ? 'today' : 'all');
+  const todayKey = getTodayLocalDateKey();
+  const dateDayVal = state.filters[dateKeys.dayKey] || todayKey;
+  const dateMonthVal = state.filters[dateKeys.monthKey] || getCurrentLocalMonthKey();
+  const dateStartVal = state.filters[dateKeys.startKey] || todayKey;
+  const dateEndVal = state.filters[dateKeys.endKey] || todayKey;
 
   const query = state.filters.saidasSearch.trim().toLowerCase();
   const funcFilter = state.filters.saidasFuncionario;
 
   const filtered = baseList
     .filter((nota) => {
+      if (!matchesSaidaDateFilter(nota, isFinalizadasTab)) return false;
       if (funcFilter !== 'all' && nota.funcionario_id !== funcFilter) return false;
       if (!query) return true;
       const numStr = formatNotaNumero(nota.numero);
@@ -1419,7 +1572,13 @@ function renderSaidasView(container, slideDirection = null) {
         .toLowerCase()
         .includes(query);
     })
-    .sort((a, b) => compareByDateTimeDesc(a, b, 'data_saida'));
+    .sort((a, b) =>
+      compareByDateTimeDesc(
+        a,
+        b,
+        isFinalizadasTab ? 'finalizada_em' : 'data_saida'
+      )
+    );
 
   const canDelete = hasPermission(state.user.cargo, 'reverseMovements');
 
@@ -1558,6 +1717,90 @@ function renderSaidasView(container, slideDirection = null) {
               )
               .join('')}
           </select>
+        </div>
+
+        <div class="saidas-date-bar" aria-label="Filtro por data">
+          <div class="saidas-date-bar__controls">
+            <span class="saidas-date-bar__label">
+              <span class="btn__icon">${ICONS.calendar}</span>
+              <span>Data:</span>
+            </span>
+            <select id="filter-saidas-date-mode" class="input select-compact" aria-label="Tipo de filtro de data">
+              <option value="today" ${dateMode === 'today' ? 'selected' : ''}>Hoje (${escapeHtml(
+                formatBrDateFromIsoKey(todayKey)
+              )})</option>
+              <option value="day" ${dateMode === 'day' ? 'selected' : ''}>Data específica</option>
+              <option value="month" ${dateMode === 'month' ? 'selected' : ''}>Mês do ano</option>
+              <option value="range" ${dateMode === 'range' ? 'selected' : ''}>Período (de/até)</option>
+              <option value="all" ${dateMode === 'all' ? 'selected' : ''}>Todas as datas</option>
+            </select>
+
+            ${
+              dateMode === 'day'
+                ? `
+              <input
+                type="date"
+                id="filter-saidas-date-day"
+                class="input saidas-date-bar__input"
+                value="${escapeHtml(dateDayVal)}"
+                aria-label="Selecionar data específica"
+              />
+            `
+                : ''
+            }
+            ${
+              dateMode === 'month'
+                ? `
+              <input
+                type="month"
+                id="filter-saidas-date-month"
+                class="input saidas-date-bar__input"
+                value="${escapeHtml(dateMonthVal)}"
+                aria-label="Selecionar mês do ano"
+              />
+            `
+                : ''
+            }
+            ${
+              dateMode === 'range'
+                ? `
+              <div class="saidas-date-bar__range">
+                <input
+                  type="date"
+                  id="filter-saidas-date-start"
+                  class="input saidas-date-bar__input"
+                  value="${escapeHtml(dateStartVal)}"
+                  aria-label="Data inicial"
+                />
+                <span class="cell-secondary">até</span>
+                <input
+                  type="date"
+                  id="filter-saidas-date-end"
+                  class="input saidas-date-bar__input"
+                  value="${escapeHtml(dateEndVal)}"
+                  aria-label="Data final"
+                />
+              </div>
+            `
+                : ''
+            }
+          </div>
+
+          <div class="saidas-date-bar__quick">
+            ${
+              dateMode !== 'today'
+                ? `<button type="button" class="btn btn--ghost btn--xs" id="btn-saidas-date-today">Hoje</button>`
+                : ''
+            }
+            ${
+              dateMode !== 'all'
+                ? `<button type="button" class="btn btn--ghost btn--xs" id="btn-saidas-date-all">Ver todas</button>`
+                : ''
+            }
+            <span class="cell-secondary mono saidas-date-bar__count">
+              ${filtered.length} de ${baseList.length} ${baseList.length === 1 ? 'nota' : 'notas'}
+            </span>
+          </div>
         </div>
 
         ${
@@ -1916,6 +2159,56 @@ function renderSaidasView(container, slideDirection = null) {
     state.filters.saidasFuncionario = e.target.value;
     renderSaidasView(container);
   });
+
+  const dateModeSelect = document.getElementById('filter-saidas-date-mode');
+  if (dateModeSelect) {
+    dateModeSelect.addEventListener('change', (e) => {
+      state.filters[dateKeys.modeKey] = e.target.value;
+      renderSaidasView(container);
+    });
+  }
+  const dateDayInput = document.getElementById('filter-saidas-date-day');
+  if (dateDayInput) {
+    dateDayInput.addEventListener('change', (e) => {
+      state.filters[dateKeys.dayKey] = e.target.value || getTodayLocalDateKey();
+      renderSaidasView(container);
+    });
+  }
+  const dateMonthInput = document.getElementById('filter-saidas-date-month');
+  if (dateMonthInput) {
+    dateMonthInput.addEventListener('change', (e) => {
+      state.filters[dateKeys.monthKey] = e.target.value || getCurrentLocalMonthKey();
+      renderSaidasView(container);
+    });
+  }
+  const dateStartInput = document.getElementById('filter-saidas-date-start');
+  if (dateStartInput) {
+    dateStartInput.addEventListener('change', (e) => {
+      state.filters[dateKeys.startKey] = e.target.value;
+      renderSaidasView(container);
+    });
+  }
+  const dateEndInput = document.getElementById('filter-saidas-date-end');
+  if (dateEndInput) {
+    dateEndInput.addEventListener('change', (e) => {
+      state.filters[dateKeys.endKey] = e.target.value;
+      renderSaidasView(container);
+    });
+  }
+  const btnDateToday = document.getElementById('btn-saidas-date-today');
+  if (btnDateToday) {
+    btnDateToday.addEventListener('click', () => {
+      state.filters[dateKeys.modeKey] = 'today';
+      renderSaidasView(container);
+    });
+  }
+  const btnDateAll = document.getElementById('btn-saidas-date-all');
+  if (btnDateAll) {
+    btnDateAll.addEventListener('click', () => {
+      state.filters[dateKeys.modeKey] = 'all';
+      renderSaidasView(container);
+    });
+  }
 
   const selectNotaCard = (notaId) => {
     state.selectedNotaId = notaId;
@@ -2879,7 +3172,6 @@ function renderConfiguracoesView(container) {
         <div class="panel panel--padded">
           <div class="section-head">
             <h2>Aparência</h2>
-            <p>Por padrão, o app segue o tema claro ou escuro configurado no seu dispositivo.</p>
           </div>
           <div class="theme-options" role="radiogroup" aria-label="Tema do aplicativo">
             <button
@@ -2924,7 +3216,6 @@ function renderConfiguracoesView(container) {
         <div class="panel panel--padded">
           <div class="section-head">
             <h2>Minha Conta</h2>
-            <p>Informações do seu perfil conectado ao sistema.</p>
           </div>
           <div class="account-box">
             <div class="avatar avatar--lg">${escapeHtml(
@@ -2945,14 +3236,13 @@ function renderConfiguracoesView(container) {
           </div>
         </div>
 
-        <!-- Gerenciamento de Usuários e Cargos -->
+        ${
+          userIsAdmin
+            ? `
+        <!-- Gerenciamento de Usuários e Cargos (Apenas Admin) -->
         <div class="panel panel--padded settings-span-2">
           <div class="section-head">
             <h2>Usuários e Cargos do App</h2>
-            <p>
-              Estrutura preparada com os 7 cargos da empresa. Apenas <strong>Admin</strong> possui privilégios de administrador do app —
-              o cargo <strong>Administrativo</strong> refere-se exclusivamente à função administrativa da empresa.
-            </p>
           </div>
 
           <div class="roles-catalog">
@@ -2977,11 +3267,6 @@ function renderConfiguracoesView(container) {
 
           <div class="section-head">
             <h3>Contas Cadastradas (${state.profiles.length})</h3>
-            <p>${
-              userIsAdmin
-                ? 'Como Admin, você pode atribuir ou alterar o cargo de qualquer usuário abaixo.'
-                : 'Apenas usuários com o cargo Admin podem alterar o cargo das contas.'
-            }</p>
           </div>
 
           <div class="table-wrap">
@@ -2991,7 +3276,7 @@ function renderConfiguracoesView(container) {
                   <th>Nome</th>
                   <th>Gmail</th>
                   <th>Cargo Atual</th>
-                  ${userIsAdmin ? '<th>Atribuir Cargo</th>' : ''}
+                  <th>Atribuir Cargo</th>
                 </tr>
               </thead>
               <tbody>
@@ -3006,32 +3291,26 @@ function renderConfiguracoesView(container) {
                         </td>
                         <td class="cell-secondary">${escapeHtml(p.email)}</td>
                         <td>${renderRoleBadge(p.cargo)}</td>
-                        ${
-                          userIsAdmin
-                            ? `
-                          <td>
-                            <select
-                              class="input select-compact"
-                              data-user-role-select="${escapeHtml(p.id)}"
-                              aria-label="Cargo de ${escapeHtml(p.nome)}"
-                              ${isSelf ? 'disabled title="Por segurança, altere seu próprio cargo por outro Admin ou via SQL"' : ''}
-                            >
-                              ${ROLE_LIST.map(
-                                (r) => `
-                                <option value="${r.id}" ${
-                                  p.cargo === r.id ? 'selected' : ''
-                                }>
-                                  ${escapeHtml(
-                                    r.isAppAdmin ? `${r.label} (ADM do App)` : r.label
-                                  )}
-                                </option>
-                              `
-                              ).join('')}
-                            </select>
-                          </td>
-                        `
-                            : ''
-                        }
+                        <td>
+                          <select
+                            class="input select-compact"
+                            data-user-role-select="${escapeHtml(p.id)}"
+                            aria-label="Cargo de ${escapeHtml(p.nome)}"
+                            ${isSelf ? 'disabled title="Por segurança, altere seu próprio cargo por outro Admin ou via SQL"' : ''}
+                          >
+                            ${ROLE_LIST.map(
+                              (r) => `
+                              <option value="${r.id}" ${
+                                p.cargo === r.id ? 'selected' : ''
+                              }>
+                                ${escapeHtml(
+                                  r.isAppAdmin ? `${r.label} (ADM do App)` : r.label
+                                )}
+                              </option>
+                            `
+                            ).join('')}
+                          </select>
+                        </td>
                       </tr>
                     `;
                   })
@@ -3040,12 +3319,14 @@ function renderConfiguracoesView(container) {
             </table>
           </div>
         </div>
+        `
+            : ''
+        }
 
         <!-- Aplicativo Instalável (PC e Celular / PWA) -->
         <div class="panel panel--padded settings-span-2">
           <div class="section-head">
             <h2>Instalar Aplicativo (PC e Celular)</h2>
-            <p>Instale o Estoque-App no computador (Windows, Mac ou Linux) ou no celular para abrir em janela própria com ícone na área de trabalho e tela inicial.</p>
           </div>
           ${(() => {
             const platform = getDevicePlatform();
@@ -3105,11 +3386,13 @@ function renderConfiguracoesView(container) {
           })()}
         </div>
 
-        <!-- Conexão Supabase -->
+        ${
+          userIsAdmin
+            ? `
+        <!-- Conexão Supabase (Apenas Admin) -->
         <div class="panel panel--padded settings-span-2">
           <div class="section-head">
             <h2>Conexão com Supabase</h2>
-            <p>Status atual do banco de dados conectado ao aplicativo.</p>
           </div>
 
           <div class="db-status-bar">
@@ -3146,6 +3429,9 @@ function renderConfiguracoesView(container) {
             </div>
           </div>
         </div>
+        `
+            : ''
+        }
       </div>
     </section>
   `;
@@ -3202,9 +3488,10 @@ function renderConfiguracoesView(container) {
     });
   }
 
-  document
-    .getElementById('btn-settings-sb')
-    .addEventListener('click', openSupabaseConfigModal);
+  const settingsSbBtn = document.getElementById('btn-settings-sb');
+  if (settingsSbBtn) {
+    settingsSbBtn.addEventListener('click', openSupabaseConfigModal);
+  }
 
   const resetDemoBtn = document.getElementById('btn-reset-demo');
   if (resetDemoBtn) {
@@ -8227,12 +8514,36 @@ function buildFuncionarioHistoryFromState(funcId) {
   return records.sort((a, b) => compareByDateTimeDesc(a, b, 'data'));
 }
 
-function openFuncionarioModal(existing = null, initialTab = 'dados') {
+function openFuncionarioModal(existing = null, initialTab = 'dados', options = {}) {
   const isEdit = Boolean(existing);
+  const readOnly = Boolean(options && options.readOnly);
   const funcTabs = ['dados', 'historico'];
-  let activeTab = isEdit && funcTabs.includes(initialTab) ? initialTab : 'dados';
+  let activeTab = readOnly
+    ? 'historico'
+    : isEdit && funcTabs.includes(initialTab)
+    ? initialTab
+    : 'dados';
   let historyFilter = 'all'; // 'all' | 'material' | 'epi' | 'em_posse' | 'finalizadas'
   const historyRecords = isEdit ? buildFuncionarioHistoryFromState(existing.id) : [];
+
+  const canAssignFrente =
+    !readOnly && hasPermission(state.user.cargo, 'editAllProducaoColaboradores');
+  const lideresProfiles = [...(state.profiles || [])].sort((a, b) => {
+    const rank = (c) => (c === 'encarregado' ? 0 : c === 'supervisor' ? 1 : 2);
+    const diff = rank(a.cargo) - rank(b.cargo);
+    return diff !== 0 ? diff : (a.nome || '').localeCompare(b.nome || '', 'pt-BR');
+  });
+  const encOptionsHtml = (selectedId, emptyLabel) =>
+    `<option value="">${escapeHtml(emptyLabel)}</option>` +
+    lideresProfiles
+      .map(
+        (p) => `
+      <option value="${escapeHtml(p.id)}" ${p.id === selectedId ? 'selected' : ''}>
+        ${escapeHtml(p.nome)} (${escapeHtml(getRoleInfo(p.cargo).shortLabel)})
+      </option>
+    `
+      )
+      .join('');
 
   openModal({
     title: isEdit ? existing.nome : 'Novo Colaborador',
@@ -8248,15 +8559,21 @@ function openFuncionarioModal(existing = null, initialTab = 'dados') {
           isEdit
             ? `
           <div class="top-tabs top-tabs--modal" role="tablist" aria-label="Seções do Colaborador">
-            <button
-              type="button"
-              role="tab"
-              class="top-tab ${activeTab === 'dados' ? 'top-tab--active' : ''}"
-              data-func-tab="dados"
-              aria-selected="${activeTab === 'dados'}"
-            >
-              Dados
-            </button>
+            ${
+              !readOnly
+                ? `
+              <button
+                type="button"
+                role="tab"
+                class="top-tab ${activeTab === 'dados' ? 'top-tab--active' : ''}"
+                data-func-tab="dados"
+                aria-selected="${activeTab === 'dados'}"
+              >
+                Dados
+              </button>
+            `
+                : ''
+            }
             <button
               type="button"
               role="tab"
@@ -8274,7 +8591,7 @@ function openFuncionarioModal(existing = null, initialTab = 'dados') {
 
         <div id="func-tab-content" class="modal-tab-content">
           <div id="func-panel-dados" class="modal-tab-pane" ${
-            activeTab !== 'dados' ? 'hidden' : ''
+            activeTab !== 'dados' || readOnly ? 'hidden' : ''
           }>
             <form id="func-form" class="form-stack modal-tab-form">
               <div class="field">
@@ -8329,6 +8646,34 @@ function openFuncionarioModal(existing = null, initialTab = 'dados') {
                   value="${escapeHtml(existing ? existing.setor || '' : '')}"
                 />
               </div>
+
+              ${
+                canAssignFrente
+                  ? `
+                <div class="form-row">
+                  <div class="field">
+                    <label for="func-encarregado" class="field__label">Encarregado da Frente</label>
+                    <select id="func-encarregado" class="input">
+                      ${encOptionsHtml(
+                        existing ? existing.encarregado_id || '' : '',
+                        'Sem encarregado vinculado'
+                      )}
+                    </select>
+                  </div>
+
+                  <div class="field">
+                    <label for="func-emprestado" class="field__label">Emprestado para (Encarregado)</label>
+                    <select id="func-emprestado" class="input">
+                      ${encOptionsHtml(
+                        existing ? existing.emprestado_para_id || '' : '',
+                        'Não emprestado'
+                      )}
+                    </select>
+                  </div>
+                </div>
+              `
+                  : ''
+              }
 
               <div id="func-feedback" class="form-feedback"></div>
 
@@ -8615,13 +8960,14 @@ function openFuncionarioModal(existing = null, initialTab = 'dados') {
 
       const switchFuncTab = (nextTab, dir = null) => {
         if (!isEdit || nextTab === activeTab) return;
+        if (readOnly && nextTab === 'dados') return;
         activeTab = nextTab;
         modal.querySelectorAll('[data-func-tab]').forEach((b) => {
           const on = b.dataset.funcTab === activeTab;
           b.classList.toggle('top-tab--active', on);
           b.setAttribute('aria-selected', on ? 'true' : 'false');
         });
-        if (dadosPane) dadosPane.hidden = activeTab !== 'dados';
+        if (dadosPane) dadosPane.hidden = activeTab !== 'dados' || readOnly;
         if (histPane) histPane.hidden = activeTab !== 'historico';
         if (dir && tabContent) applyTabSlideAnimation(tabContent, dir);
         if (activeTab === 'historico') renderHistory();
@@ -8635,12 +8981,14 @@ function openFuncionarioModal(existing = null, initialTab = 'dados') {
             switchFuncTab(next, dir);
           });
         });
-        bindSwipeTabs(tabContent, {
-          tabs: funcTabs,
-          getCurrentTab: () => activeTab,
-          allowInsideModal: true,
-          onChangeTab: (next, dir) => switchFuncTab(next, dir),
-        });
+        if (!readOnly) {
+          bindSwipeTabs(tabContent, {
+            tabs: funcTabs,
+            getCurrentTab: () => activeTab,
+            allowInsideModal: true,
+            onChangeTab: (next, dir) => switchFuncTab(next, dir),
+          });
+        }
         const histCloseBtn = modal.querySelector('#func-hist-close');
         if (histCloseBtn) histCloseBtn.addEventListener('click', () => closeModal());
         if (activeTab === 'historico') renderHistory();
@@ -8649,6 +8997,7 @@ function openFuncionarioModal(existing = null, initialTab = 'dados') {
       modal.querySelector('#func-cancel').addEventListener('click', () => closeModal());
       modal.querySelector('#func-form').addEventListener('submit', async (e) => {
         e.preventDefault();
+        if (readOnly) return;
         const feedback = modal.querySelector('#func-feedback');
         const submit = modal.querySelector('#func-submit');
         feedback.className = 'form-feedback';
@@ -8656,6 +9005,9 @@ function openFuncionarioModal(existing = null, initialTab = 'dados') {
 
         submit.disabled = true;
         submit.textContent = 'Salvando...';
+
+        const encEl = modal.querySelector('#func-encarregado');
+        const empEl = modal.querySelector('#func-emprestado');
 
         try {
           await saveFuncionario(
@@ -8665,6 +9017,16 @@ function openFuncionarioModal(existing = null, initialTab = 'dados') {
               cargo: modal.querySelector('#func-cargo').value || 'Operacional',
               setor: modal.querySelector('#func-setor').value,
               ativo: existing ? existing.ativo : true,
+              encarregado_id: encEl
+                ? encEl.value || null
+                : existing
+                ? existing.encarregado_id || null
+                : null,
+              emprestado_para_id: empEl
+                ? empEl.value || null
+                : existing
+                ? existing.emprestado_para_id || null
+                : null,
             },
             existing ? existing.id : null
           );

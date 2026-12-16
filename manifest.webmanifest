@@ -1,9 +1,9 @@
 {
-  "id": "./",
+  "id": "./?app=estoque-almoxarifado",
   "name": "Estoque-App — Almoxarifado",
   "short_name": "EstoqueApp",
-  "description": "Controle de Entradas, Saídas, Colaboradores, SMS (EPIs) e Relatórios do Almoxarifado.",
-  "start_url": "./",
+  "description": "Controle de Entradas, Saídas, Produção, Colaboradores, SMS (EPIs) e Relatórios do Almoxarifado.",
+  "start_url": "./?app=estoque-almoxarifado",
   "scope": "./",
   "display": "standalone",
   "display_override": ["standalone", "minimal-ui"],

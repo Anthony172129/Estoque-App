@@ -801,15 +801,47 @@ function renderCatalogoMarkup(state) {
 // TAB 2: KITS PRÉ-PRONTOS DE EPI
 // ============================================================================
 
+function resolveKitVariedMatches(variedItem, epis, epiCats) {
+  if (!variedItem || !variedItem.categoria_id) return [];
+  const matches = filterItemsByCategoria(
+    epis || [],
+    epiCats || [],
+    variedItem.categoria_id,
+    variedItem.subcategoria_id || null
+  );
+  return matches.sort((a, b) =>
+    `${a.nome || ''} ${a.tamanho || ''}`.localeCompare(
+      `${b.nome || ''} ${b.tamanho || ''}`,
+      'pt-BR',
+      { numeric: true }
+    )
+  );
+}
+
+function getKitVariedLabels(variedItem, epiCats) {
+  const cat = (epiCats || []).find((c) => c.id === variedItem.categoria_id) || null;
+  const sub =
+    cat && variedItem.subcategoria_id
+      ? (cat.subcategorias || []).find((s) => s.id === variedItem.subcategoria_id) || null
+      : null;
+  return {
+    catName: (cat && cat.nome) || variedItem.categoria_nome || 'Categoria removida',
+    subName: (sub && sub.nome) || variedItem.subcategoria_nome || '',
+  };
+}
+
 function renderKitsMarkup(state) {
   const kits = state.epiKits || [];
+  const epiCats = getCategoriasByEscopo(state, 'epi');
+  const allEpis = state.epis || [];
+
   if (kits.length === 0) {
     return `
       <div class="panel">
         <div class="empty-state">
           <div class="empty-state__icon">${ICONS.kit}</div>
           <h3>Nenhum Kit de EPI criado</h3>
-          <p>Crie modelos prontos (ex: Kit Admissão, Kit Soldador) para registrar a saída de todos os EPIs de uma vez.</p>
+          <p>Crie modelos prontos (ex: Kit Admissão, Kit Soldador) combinando itens fixos e itens variados por categoria/subcategoria.</p>
         </div>
       </div>
     `;
@@ -820,11 +852,18 @@ function renderKitsMarkup(state) {
       ${kits
         .map((kit) => {
           const itens = kit.itens || [];
-          const hasAllStock =
-            itens.length > 0 &&
-            itens.every(
-              (i) => i.epi && Number(i.epi.quantidade_atual) >= Number(i.quantidade)
-            );
+          const fixos = itens.filter((i) => i.tipo !== 'variado');
+          const variados = itens.filter((i) => i.tipo === 'variado');
+
+          const fixedOk = fixos.every(
+            (i) => i.epi && Number(i.epi.quantidade_atual) >= Number(i.quantidade)
+          );
+          const variedOk = variados.every((i) => {
+            const matches = resolveKitVariedMatches(i, allEpis, epiCats);
+            return matches.some((e) => Number(e.quantidade_atual) >= Number(i.quantidade));
+          });
+          const hasAllStock = itens.length > 0 && fixedOk && variedOk;
+
           return `
             <article class="panel panel--padded kit-card dblclick-card ${
               state.selectedKitId === kit.id ? 'is-selected' : ''
@@ -847,30 +886,79 @@ function renderKitsMarkup(state) {
                 </span>
               </div>
 
-              <ul class="kit-card__items">
-                ${itens
-                  .map((i) => {
-                    const epi = i.epi || {};
-                    const ok =
-                      epi.id && Number(epi.quantidade_atual) >= Number(i.quantidade);
-                    return `
-                      <li>
-                        <span class="cell-primary name-with-badge">
-                          <span>${escapeHtml(epi.nome || 'EPI removido')}${
-                      epi.tamanho ? ` (${escapeHtml(epi.tamanho)})` : ''
-                    }</span>
-                          ${renderMarcaInline(epi.marca)}
-                        </span>
-                        <span class="mono ${ok ? 'cell-secondary' : 'text-danger'}">
-                          ${escapeHtml(formatNumber(i.quantidade))} ${escapeHtml(
-                      epi.unidade || 'un'
-                    )}
-                        </span>
-                      </li>
-                    `;
-                  })
-                  .join('')}
-              </ul>
+              ${
+                fixos.length > 0
+                  ? `
+                <div class="kit-card__group">
+                  <span class="kit-card__group-label">Itens Fixos (${fixos.length})</span>
+                  <ul class="kit-card__items">
+                    ${fixos
+                      .map((i) => {
+                        const epi = i.epi || {};
+                        const ok =
+                          epi.id && Number(epi.quantidade_atual) >= Number(i.quantidade);
+                        return `
+                          <li>
+                            <span class="cell-primary name-with-badge">
+                              <span>${escapeHtml(epi.nome || 'EPI removido')}${
+                          epi.tamanho ? ` (${escapeHtml(epi.tamanho)})` : ''
+                        }</span>
+                              ${renderMarcaInline(epi.marca)}
+                            </span>
+                            <span class="mono ${ok ? 'cell-secondary' : 'text-danger'}">
+                              ${escapeHtml(formatNumber(i.quantidade))} ${escapeHtml(
+                          epi.unidade || 'un'
+                        )}
+                            </span>
+                          </li>
+                        `;
+                      })
+                      .join('')}
+                  </ul>
+                </div>
+              `
+                  : ''
+              }
+
+              ${
+                variados.length > 0
+                  ? `
+                <div class="kit-card__group">
+                  <span class="kit-card__group-label">Itens Variados — escolha na saída (${variados.length})</span>
+                  <ul class="kit-card__items">
+                    ${variados
+                      .map((i) => {
+                        const { catName, subName } = getKitVariedLabels(i, epiCats);
+                        const matches = resolveKitVariedMatches(i, allEpis, epiCats);
+                        const inStockCount = matches.filter(
+                          (e) => Number(e.quantidade_atual) >= Number(i.quantidade)
+                        ).length;
+                        const ok = inStockCount > 0;
+                        return `
+                          <li>
+                            <span class="cell-primary name-with-badge">
+                              <span class="tag">${escapeHtml(catName)}</span>
+                              ${
+                                subName
+                                  ? `<span class="tag tag--sub">${escapeHtml(subName)}</span>`
+                                  : ''
+                              }
+                              <span class="cell-secondary" style="font-size: 11.5px;">
+                                (${inStockCount} ${inStockCount === 1 ? 'opção' : 'opções'} em estoque)
+                              </span>
+                            </span>
+                            <span class="mono ${ok ? 'cell-secondary' : 'text-danger'}">
+                              ${escapeHtml(formatNumber(i.quantidade))} un
+                            </span>
+                          </li>
+                        `;
+                      })
+                      .join('')}
+                  </ul>
+                </div>
+              `
+                  : ''
+              }
 
               <div class="kit-card__footer">
                 <button type="button" class="btn btn--primary btn--sm" data-kit-use="${escapeHtml(
@@ -3841,57 +3929,125 @@ function handleDeleteEpi(epi, ctx) {
 
 function openEpiKitModal(existing, ctx) {
   const epis = ctx.state.epis || [];
-  if (epis.length === 0) {
-    showToast('Cadastre os EPIs no Catálogo antes de montar um Kit.', 'warning');
+  const epiCats = getCategoriasByEscopo(ctx.state, 'epi');
+  if (epis.length === 0 && epiCats.length === 0) {
+    showToast('Cadastre EPIs ou Categorias no Catálogo antes de montar um Kit.', 'warning');
     return;
   }
   const isEdit = Boolean(existing);
 
-  const buildOptions = (selectedId = '') => `
-    <option value="">Selecione o EPI...</option>
+  const buildEpiOptions = (selectedId = '') => `
+    <option value="">Selecione o EPI fixo...</option>
     ${epis
       .map(
         (e) => `
       <option value="${escapeHtml(e.id)}" ${selectedId === e.id ? 'selected' : ''}>
         ${escapeHtml(e.nome)}${e.marca ? ` • ${escapeHtml(e.marca)}` : ''}${
           e.tamanho ? ` (${escapeHtml(e.tamanho)})` : ''
-        } [${escapeHtml(
-          e.unidade || 'un'
-        )}]
+        } [${escapeHtml(e.unidade || 'un')}]
       </option>
     `
       )
       .join('')}
   `;
 
+  const buildCatOptions = (selectedCatId = '') => `
+    <option value="">Selecione a Categoria...</option>
+    ${epiCats
+      .map(
+        (c) => `
+      <option value="${escapeHtml(c.id)}" ${selectedCatId === c.id ? 'selected' : ''}>
+        ${escapeHtml(c.nome)}
+      </option>
+    `
+      )
+      .join('')}
+  `;
+
+  const buildSubOptions = (catId, selectedSubId = '') => {
+    const cat = epiCats.find((c) => c.id === catId);
+    const subs = cat ? cat.subcategorias || [] : [];
+    if (!cat) {
+      return '<option value="">Todas as subcategorias</option>';
+    }
+    if (subs.length === 0) {
+      return '<option value="">Sem subcategorias</option>';
+    }
+    return `
+      <option value="">Todas as subcategorias</option>
+      ${subs
+        .map(
+          (s) => `
+        <option value="${escapeHtml(s.id)}" ${selectedSubId === s.id ? 'selected' : ''}>
+          ${escapeHtml(s.nome)}
+        </option>
+      `
+        )
+        .join('')}
+    `;
+  };
+
   openModal({
     title: isEdit ? 'Editar Kit de EPI' : 'Novo Kit de EPI',
-    subtitle: 'Monte um modelo pronto com os EPIs que costumam ser entregues juntos.',
+    subtitle: 'Combine Itens Fixos (tamanho único) e Itens Variados (por Categoria e Subcategoria, escolhidos na saída).',
     size: 'full',
     bodyHtml: `
       <form id="kit-form" class="form-stack fullscreen-form">
-        <div class="field">
-          <label for="kit-nome" class="field__label">Nome do Kit *</label>
-          <input type="text" id="kit-nome" class="input" placeholder="Ex: Kit Admissão - Obra" value="${escapeHtml(
-            existing ? existing.nome : ''
-          )}" required />
-        </div>
-        <div class="field">
-          <label for="kit-desc" class="field__label">Descrição / Cargo indicado</label>
-          <input type="text" id="kit-desc" class="input" placeholder="Ex: EPIs obrigatórios para novos colaboradores" value="${escapeHtml(
-            existing ? existing.descricao || '' : ''
-          )}" />
+        <div class="form-row">
+          <div class="field">
+            <label for="kit-nome" class="field__label">Nome do Kit *</label>
+            <input type="text" id="kit-nome" class="input" placeholder="Ex: Kit Admissão - Obra" value="${escapeHtml(
+              existing ? existing.nome : ''
+            )}" required />
+          </div>
+          <div class="field">
+            <label for="kit-desc" class="field__label">Descrição / Cargo indicado</label>
+            <input type="text" id="kit-desc" class="input" placeholder="Ex: EPIs obrigatórios para novos colaboradores" value="${escapeHtml(
+              existing ? existing.descricao || '' : ''
+            )}" />
+          </div>
         </div>
 
+        <!-- ITENS FIXOS -->
         <div class="saida-items">
           <div class="saida-items__head">
-            <span class="field__label">EPIs do Kit *</span>
-            <span class="saida-items__count" id="kit-count">1 item</span>
+            <div>
+              <span class="field__label">Itens Fixos</span>
+              <span class="cell-secondary" style="display:block;font-size:12px;">
+                EPIs que não variam de tamanho de pessoa para pessoa (ex: Capacete, Óculos, Protetor Auricular).
+              </span>
+            </div>
+            <span class="saida-items__count" id="kit-fixos-count">0 fixos</span>
           </div>
-          <div class="saida-items__list" id="kit-items-list"></div>
-          <button type="button" class="btn btn--secondary btn--add-item" id="btn-add-kit-item">
+          <div class="saida-items__list" id="kit-fixos-list"></div>
+          <button type="button" class="btn btn--secondary btn--add-item" id="btn-add-kit-fixo">
             <span class="btn__icon">${ICONS.plus}</span>
-            <span>Adicionar EPI ao Kit</span>
+            <span>Adicionar Item Fixo</span>
+          </button>
+        </div>
+
+        <!-- ITENS VARIADOS (CATEGORIA + SUBCATEGORIA) -->
+        <div class="saida-items">
+          <div class="saida-items__head">
+            <div>
+              <span class="field__label">Itens Variados (por Categoria / Subcategoria)</span>
+              <span class="cell-secondary" style="display:block;font-size:12px;">
+                EPIs que variam de tamanho de pessoa para pessoa (ex: Bota, Luva, Uniforme). Na saída, você escolhe o tamanho exato dentro da categoria.
+              </span>
+            </div>
+            <span class="saida-items__count" id="kit-variados-count">0 variados</span>
+          </div>
+          ${
+            epiCats.length === 0
+              ? `<p class="cell-secondary" style="margin:0;font-size:12.5px;">Cadastre categorias na aba <strong>Catálogo</strong> de SMS para usar itens variados nos kits.</p>`
+              : ''
+          }
+          <div class="saida-items__list" id="kit-variados-list"></div>
+          <button type="button" class="btn btn--secondary btn--add-item" id="btn-add-kit-variado" ${
+            epiCats.length === 0 ? 'disabled' : ''
+          }>
+            <span class="btn__icon">${ICONS.plus}</span>
+            <span>Adicionar Item Variado</span>
           </button>
         </div>
 
@@ -3906,25 +4062,34 @@ function openEpiKitModal(existing, ctx) {
     `,
     onMount(modal) {
       modal.querySelector('#kit-cancel').addEventListener('click', () => closeModal());
-      const listEl = modal.querySelector('#kit-items-list');
-      const countEl = modal.querySelector('#kit-count');
+      const fixosListEl = modal.querySelector('#kit-fixos-list');
+      const fixosCountEl = modal.querySelector('#kit-fixos-count');
+      const variadosListEl = modal.querySelector('#kit-variados-list');
+      const variadosCountEl = modal.querySelector('#kit-variados-count');
 
-      const refreshIndices = () => {
-        const rows = Array.from(listEl.querySelectorAll('.saida-item-row'));
-        countEl.textContent = rows.length === 1 ? '1 EPI' : `${rows.length} EPIs`;
-        rows.forEach((r, idx) => {
+      const refreshCounts = () => {
+        const fixoRows = Array.from(fixosListEl.querySelectorAll('.kit-fixo-row'));
+        fixosCountEl.textContent =
+          fixoRows.length === 1 ? '1 item fixo' : `${fixoRows.length} itens fixos`;
+        fixoRows.forEach((r, idx) => {
           r.querySelector('.saida-item-row__index').textContent = `#${idx + 1}`;
-          r.querySelector('.saida-item-row__remove').disabled = rows.length <= 1;
+        });
+
+        const varRows = Array.from(variadosListEl.querySelectorAll('.kit-variado-row'));
+        variadosCountEl.textContent =
+          varRows.length === 1 ? '1 item variado' : `${varRows.length} itens variados`;
+        varRows.forEach((r, idx) => {
+          r.querySelector('.saida-item-row__index').textContent = `#${idx + 1}`;
         });
       };
 
-      const addRow = (epiId = '', qty = '1') => {
+      const addFixoRow = (epiId = '', qty = '1') => {
         const row = document.createElement('div');
-        row.className = 'saida-item-row';
+        row.className = 'saida-item-row kit-fixo-row';
         row.innerHTML = `
           <div class="saida-item-row__controls">
             <span class="saida-item-row__index mono">#1</span>
-            <select class="input saida-item-material" required>${buildOptions(epiId)}</select>
+            <select class="input saida-item-material" required>${buildEpiOptions(epiId)}</select>
             <input type="number" class="input mono saida-item-qty" step="any" min="0.01" placeholder="Qtd." value="${escapeHtml(
               qty
             )}" required />
@@ -3934,23 +4099,73 @@ function openEpiKitModal(existing, ctx) {
           </div>
         `;
         row.querySelector('.saida-item-row__remove').addEventListener('click', () => {
-          if (listEl.querySelectorAll('.saida-item-row').length <= 1) return;
           row.remove();
-          refreshIndices();
+          refreshCounts();
         });
-        listEl.appendChild(row);
-        refreshIndices();
+        fixosListEl.appendChild(row);
+        refreshCounts();
+      };
+
+      const addVariadoRow = (catId = '', subId = '', qty = '1') => {
+        const row = document.createElement('div');
+        row.className = 'saida-item-row kit-variado-row';
+        const hasCat = Boolean(catId && epiCats.some((c) => c.id === catId));
+        const catObj = hasCat ? epiCats.find((c) => c.id === catId) : null;
+        const hasSubs = Boolean(catObj && (catObj.subcategorias || []).length > 0);
+        row.innerHTML = `
+          <div class="kit-variado-row__controls">
+            <span class="saida-item-row__index mono">#1</span>
+            <select class="input kit-var-cat" aria-label="Categoria do item variado" required>
+              ${buildCatOptions(catId)}
+            </select>
+            <select class="input kit-var-sub" aria-label="Subcategoria (opcional)" ${
+              !hasSubs ? 'disabled' : ''
+            }>
+              ${buildSubOptions(catId, subId)}
+            </select>
+            <input type="number" class="input mono saida-item-qty kit-var-qty" step="any" min="0.01" placeholder="Qtd." value="${escapeHtml(
+              qty
+            )}" required />
+            <button type="button" class="icon-btn icon-btn--danger saida-item-row__remove" title="Remover">${
+              ICONS.close
+            }</button>
+          </div>
+        `;
+        const catSel = row.querySelector('.kit-var-cat');
+        const subSel = row.querySelector('.kit-var-sub');
+        catSel.addEventListener('change', () => {
+          const cid = catSel.value;
+          const cat = epiCats.find((c) => c.id === cid);
+          const subs = cat ? cat.subcategorias || [] : [];
+          subSel.innerHTML = buildSubOptions(cid, '');
+          subSel.disabled = subs.length === 0;
+        });
+        row.querySelector('.saida-item-row__remove').addEventListener('click', () => {
+          row.remove();
+          refreshCounts();
+        });
+        variadosListEl.appendChild(row);
+        refreshCounts();
       };
 
       if (isEdit && Array.isArray(existing.itens) && existing.itens.length > 0) {
-        existing.itens.forEach((i) => addRow(i.epi_id, String(i.quantidade)));
-      } else {
-        addRow('', '1');
+        existing.itens.forEach((i) => {
+          if (i.tipo === 'variado') {
+            addVariadoRow(i.categoria_id || '', i.subcategoria_id || '', String(i.quantidade));
+          } else {
+            addFixoRow(i.epi_id || '', String(i.quantidade));
+          }
+        });
+      } else if (epis.length > 0) {
+        addFixoRow('', '1');
       }
 
       modal
-        .querySelector('#btn-add-kit-item')
-        .addEventListener('click', () => addRow('', '1'));
+        .querySelector('#btn-add-kit-fixo')
+        .addEventListener('click', () => addFixoRow('', '1'));
+      modal
+        .querySelector('#btn-add-kit-variado')
+        .addEventListener('click', () => addVariadoRow('', '', '1'));
 
       modal.querySelector('#kit-form').addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -3959,11 +4174,41 @@ function openEpiKitModal(existing, ctx) {
         fb.className = 'form-feedback';
         fb.textContent = '';
 
-        const rows = Array.from(listEl.querySelectorAll('.saida-item-row'));
-        const itens = rows.map((r) => ({
-          epi_id: r.querySelector('.saida-item-material').value,
-          quantidade: Number(r.querySelector('.saida-item-qty').value),
-        }));
+        const fixoRows = Array.from(fixosListEl.querySelectorAll('.kit-fixo-row'));
+        const varRows = Array.from(variadosListEl.querySelectorAll('.kit-variado-row'));
+        const itens = [];
+
+        fixoRows.forEach((r) => {
+          itens.push({
+            tipo: 'fixo',
+            epi_id: r.querySelector('.saida-item-material').value,
+            quantidade: Number(r.querySelector('.saida-item-qty').value),
+          });
+        });
+
+        varRows.forEach((r) => {
+          const catId = r.querySelector('.kit-var-cat').value;
+          const subId = r.querySelector('.kit-var-sub').value || null;
+          const cat = epiCats.find((c) => c.id === catId) || null;
+          const sub =
+            cat && subId
+              ? (cat.subcategorias || []).find((s) => s.id === subId) || null
+              : null;
+          itens.push({
+            tipo: 'variado',
+            categoria_id: catId,
+            subcategoria_id: subId,
+            categoria_nome: cat ? cat.nome : null,
+            subcategoria_nome: sub ? sub.nome : null,
+            quantidade: Number(r.querySelector('.kit-var-qty').value),
+          });
+        });
+
+        if (itens.length === 0) {
+          fb.className = 'form-feedback form-feedback--error';
+          fb.textContent = 'Adicione pelo menos 1 item (fixo ou variado) ao Kit.';
+          return;
+        }
 
         btn.disabled = true;
         btn.textContent = 'Salvando...';
@@ -4036,11 +4281,16 @@ function openSaidaEpiFormModal(
     return;
   }
 
+  const epiCats = getCategoriasByEscopo(state.categorias, 'epi');
   const existingIds = new Set(
     isEdit ? (existingNota.itens || []).map((i) => i.epi_id) : []
   );
   const kitIds = new Set(
-    preselectedKit ? (preselectedKit.itens || []).map((i) => i.epi_id) : []
+    preselectedKit
+      ? (preselectedKit.itens || [])
+          .filter((i) => i.tipo !== 'variado' && i.epi_id)
+          .map((i) => i.epi_id)
+      : []
   );
   const availableEpis = (state.epis || []).filter(
     (e) => Number(e.quantidade_atual) > 0 || existingIds.has(e.id) || kitIds.has(e.id)
@@ -4055,6 +4305,7 @@ function openSaidaEpiFormModal(
   const funcById = new Map(funcionarios.map((f) => [f.id, f]));
   const kits = state.epiKits || [];
   let itemSeq = 0;
+  let slotSeq = 0;
 
   const origByEpi = new Map();
   if (isEdit) {
@@ -4085,6 +4336,42 @@ function openSaidaEpiFormModal(
     : '';
 
   const itemsState = [];
+  const variedSlotsState = [];
+
+  const loadKitIntoState = (kit) => {
+    (kit.itens || []).forEach((item) => {
+      if (item.tipo === 'variado') {
+        slotSeq += 1;
+        variedSlotsState.push({
+          slotId: String(slotSeq),
+          categoria_id: item.categoria_id || null,
+          subcategoria_id: item.subcategoria_id || null,
+          categoria_nome: item.categoria_nome || null,
+          subcategoria_nome: item.subcategoria_nome || null,
+          quantidade: Number(item.quantidade) || 1,
+          chosenUid: null,
+          chosenEpiId: null,
+        });
+      } else if (item.epi_id) {
+        if (!epiById.has(item.epi_id)) {
+          const fullEpi = (state.epis || []).find((e) => e.id === item.epi_id);
+          if (fullEpi) epiById.set(fullEpi.id, fullEpi);
+        }
+        itemSeq += 1;
+        itemsState.push({
+          uid: String(itemSeq),
+          epi_id: item.epi_id,
+          quantidade: Number(item.quantidade) || 1,
+          observacao: '',
+          foto_url: null,
+          pendingFile: null,
+          pendingPreviewUrl: null,
+          saveAsCatalogFoto: false,
+        });
+      }
+    });
+  };
+
   if (isEdit && Array.isArray(existingNota.itens)) {
     existingNota.itens.forEach((item) => {
       itemSeq += 1;
@@ -4100,19 +4387,7 @@ function openSaidaEpiFormModal(
       });
     });
   } else if (preselectedKit && Array.isArray(preselectedKit.itens)) {
-    preselectedKit.itens.forEach((item) => {
-      itemSeq += 1;
-      itemsState.push({
-        uid: String(itemSeq),
-        epi_id: item.epi_id,
-        quantidade: Number(item.quantidade) || 1,
-        observacao: '',
-        foto_url: null,
-        pendingFile: null,
-        pendingPreviewUrl: null,
-        saveAsCatalogFoto: false,
-      });
-    });
+    loadKitIntoState(preselectedKit);
   }
 
   let activeItemUid = itemsState.length > 0 ? itemsState[0].uid : null;
@@ -4266,6 +4541,7 @@ function openSaidaEpiFormModal(
               <span class="field__label">EPIs da Saída</span>
               <span class="saida-items__count" id="es-count">0 EPIs</span>
             </div>
+            <div class="kit-variados-box" id="es-kit-variados-box" hidden></div>
             <div class="saida-clean-list" id="es-list"></div>
           </div>
 
@@ -4462,6 +4738,7 @@ function openSaidaEpiFormModal(
       const addbarHintEl = modal.querySelector('#es-addbar-hint');
 
       const listEl = modal.querySelector('#es-list');
+      const kitVariadosBox = modal.querySelector('#es-kit-variados-box');
       const countEl = modal.querySelector('#es-count');
       const submitBtn = modal.querySelector('#es-submit');
       const submitLabelEl = modal.querySelector('#es-submit-label');
@@ -4587,6 +4864,7 @@ function openSaidaEpiFormModal(
         setConfigMenuOpen(false);
         revokeAllPreviews();
         itemsState.length = 0;
+        variedSlotsState.length = 0;
         chosenKitId = null;
         chosenKitNome = null;
         activeItemUid = null;
@@ -4626,23 +4904,8 @@ function openSaidaEpiFormModal(
             if (!notaObservacao) notaObservacao = `Entrega do ${kit.nome}`;
             revokeAllPreviews();
             itemsState.length = 0;
-            (kit.itens || []).forEach((item) => {
-              if (!epiById.has(item.epi_id)) {
-                const fullEpi = (state.epis || []).find((e) => e.id === item.epi_id);
-                if (fullEpi) epiById.set(fullEpi.id, fullEpi);
-              }
-              itemSeq += 1;
-              itemsState.push({
-                uid: String(itemSeq),
-                epi_id: item.epi_id,
-                quantidade: Number(item.quantidade) || 1,
-                observacao: '',
-                foto_url: null,
-                pendingFile: null,
-                pendingPreviewUrl: null,
-                saveAsCatalogFoto: false,
-              });
-            });
+            variedSlotsState.length = 0;
+            loadKitIntoState(kit);
             activeItemUid = itemsState.length > 0 ? itemsState[0].uid : null;
             renderTopNavState();
             renderItemsAndInspector();
@@ -5149,9 +5412,183 @@ function openSaidaEpiFormModal(
         }
       };
 
+      // ---- ITENS VARIADOS DO KIT (TAMANHO / MODELO POR CATEGORIA) ----
+
+      const renderVariedSlots = () => {
+        if (!kitVariadosBox) return;
+        if (variedSlotsState.length === 0) {
+          kitVariadosBox.hidden = true;
+          kitVariadosBox.innerHTML = '';
+          return;
+        }
+
+        const pendingCount = variedSlotsState.filter((s) => !s.chosenUid).length;
+        kitVariadosBox.hidden = false;
+        kitVariadosBox.innerHTML = `
+          <div class="kit-variados-box__head">
+            <span class="field__label">Itens Variados do Kit (escolha o tamanho/modelo)</span>
+            <span class="status-pill ${pendingCount > 0 ? 'status-pill--warn' : 'status-pill--ok'}">
+              ${
+                pendingCount > 0
+                  ? `${pendingCount} pendente${pendingCount === 1 ? '' : 's'}`
+                  : 'Todos escolhidos'
+              }
+            </span>
+          </div>
+          <div class="kit-variados-box__list">
+            ${variedSlotsState
+              .map((slot) => {
+                const { catName, subName } = getKitVariedLabels(slot, epiCats);
+                const labelText = subName ? `${catName} › ${subName}` : catName;
+                const chosenItem = slot.chosenUid
+                  ? itemsState.find((i) => i.uid === slot.chosenUid)
+                  : null;
+                const chosenEpi = chosenItem ? epiById.get(chosenItem.epi_id) : null;
+                const matches = resolveKitVariedMatches(slot, state.epis || [], epiCats);
+
+                return `
+                  <div class="kit-variado-slot ${
+                    chosenItem ? 'kit-variado-slot--done' : 'kit-variado-slot--pending'
+                  }">
+                    <div class="kit-variado-slot__top">
+                      <div class="kit-variado-slot__info">
+                        <strong>${escapeHtml(labelText)}</strong>
+                        <span class="mono cell-secondary">Qtd. sugerida: ${escapeHtml(
+                          formatNumber(slot.quantidade)
+                        )}</span>
+                      </div>
+                      ${
+                        chosenItem && chosenEpi
+                          ? `
+                        <div class="kit-variado-slot__chosen">
+                          <span class="status-pill status-pill--ok">${escapeHtml(
+                            chosenEpi.nome
+                          )}${chosenEpi.tamanho ? ` (${escapeHtml(chosenEpi.tamanho)})` : ''}</span>
+                          <button type="button" class="btn btn--ghost btn--sm" data-change-varied="${escapeHtml(
+                            slot.slotId
+                          )}">
+                            Trocar
+                          </button>
+                        </div>
+                      `
+                          : ''
+                      }
+                    </div>
+                    ${
+                      !chosenItem
+                        ? matches.length > 0
+                          ? `
+                        <div class="kit-variado-slot__options">
+                          ${matches
+                            .map((epi) => {
+                              const rem = getRemainingAvailableForEpi(epi.id);
+                              const disabled = rem < slot.quantidade;
+                              return `
+                                <button
+                                  type="button"
+                                  class="kit-variado-option ${
+                                    disabled ? 'kit-variado-option--disabled' : ''
+                                  }"
+                                  data-pick-varied-slot="${escapeHtml(slot.slotId)}"
+                                  data-pick-varied-epi="${escapeHtml(epi.id)}"
+                                  ${disabled ? 'disabled' : ''}
+                                  title="${escapeHtml(epi.nome)}${
+                                epi.marca ? ` • ${epi.marca}` : ''
+                              } — Disponível: ${formatNumber(rem)} ${epi.unidade || 'un'}"
+                                >
+                                  <span class="kit-variado-option__name">${escapeHtml(epi.nome)}${
+                                epi.tamanho ? ` <strong>(${escapeHtml(epi.tamanho)})</strong>` : ''
+                              }</span>
+                                  <span class="mono kit-variado-option__stock">${escapeHtml(
+                                    formatNumber(rem)
+                                  )} ${escapeHtml(epi.unidade || 'un')}</span>
+                                </button>
+                              `;
+                            })
+                            .join('')}
+                        </div>
+                      `
+                          : `
+                        <div class="cell-secondary" style="font-size: 0.78rem;">
+                          Nenhum EPI encontrado nesta categoria/subcategoria no Catálogo.
+                        </div>
+                      `
+                        : ''
+                    }
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        `;
+
+        kitVariadosBox.querySelectorAll('[data-pick-varied-slot]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const slot = variedSlotsState.find((s) => s.slotId === btn.dataset.pickVariedSlot);
+            const epiId = btn.dataset.pickVariedEpi;
+            if (!slot || !epiId) return;
+            const fullEpi =
+              epiById.get(epiId) || (state.epis || []).find((e) => e.id === epiId);
+            if (!fullEpi) return;
+            if (!epiById.has(fullEpi.id)) epiById.set(fullEpi.id, fullEpi);
+
+            const rem = getRemainingAvailableForEpi(fullEpi.id);
+            if (rem < slot.quantidade) {
+              setAddbarHint(
+                `Saldo insuficiente para "${fullEpi.nome}" (${formatNumber(rem)} disponível).`,
+                true
+              );
+              return;
+            }
+
+            itemSeq += 1;
+            const newUid = String(itemSeq);
+            itemsState.push({
+              uid: newUid,
+              epi_id: fullEpi.id,
+              quantidade: Number(slot.quantidade) || 1,
+              observacao: '',
+              foto_url: null,
+              pendingFile: null,
+              pendingPreviewUrl: null,
+              saveAsCatalogFoto: false,
+            });
+            slot.chosenUid = newUid;
+            slot.chosenEpiId = fullEpi.id;
+            activeItemUid = newUid;
+            setAddbarHint('');
+            feedback.className = 'form-feedback saida-pdv-feedback';
+            feedback.textContent = '';
+            renderItemsAndInspector();
+          });
+        });
+
+        kitVariadosBox.querySelectorAll('[data-change-varied]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const slot = variedSlotsState.find((s) => s.slotId === btn.dataset.changeVaried);
+            if (!slot) return;
+            if (slot.chosenUid) {
+              const idx = itemsState.findIndex((i) => i.uid === slot.chosenUid);
+              if (idx !== -1) {
+                const removed = itemsState[idx];
+                if (removed.pendingPreviewUrl) URL.revokeObjectURL(removed.pendingPreviewUrl);
+                itemsState.splice(idx, 1);
+                if (activeItemUid === slot.chosenUid) {
+                  activeItemUid = itemsState.length > 0 ? itemsState[0].uid : null;
+                }
+              }
+            }
+            slot.chosenUid = null;
+            slot.chosenEpiId = null;
+            renderItemsAndInspector();
+          });
+        });
+      };
+
       // ---- LISTA LIMPA DE EPIS ----
 
       const renderItemsAndInspector = () => {
+        renderVariedSlots();
         const total = itemsState.length;
         countEl.textContent = total === 1 ? '1 EPI' : `${total} EPIs`;
         if (!submitBtn.dataset.submitting) {
@@ -5169,7 +5606,11 @@ function openSaidaEpiFormModal(
           listEl.innerHTML = `
             <div class="saida-clean-empty">
               <p>Nenhum EPI adicionado ainda.</p>
-              <span>Digite o nome, CA, código interno ou código de barras acima e pressione <strong>Enter</strong>.</span>
+              <span>${
+                variedSlotsState.length > 0
+                  ? 'Selecione acima o tamanho/modelo dos itens variados do kit ou digite um EPI na barra de busca.'
+                  : 'Digite o nome, CA, código interno ou código de barras acima e pressione <strong>Enter</strong>.'
+              }</span>
             </div>
           `;
           renderInspector();
@@ -5314,6 +5755,12 @@ function openSaidaEpiFormModal(
             const removed = itemsState[idx];
             if (removed.pendingPreviewUrl) URL.revokeObjectURL(removed.pendingPreviewUrl);
             itemsState.splice(idx, 1);
+            variedSlotsState.forEach((slot) => {
+              if (slot.chosenUid === uid) {
+                slot.chosenUid = null;
+                slot.chosenEpiId = null;
+              }
+            });
             if (editingQtyUid === uid) editingQtyUid = null;
             if (activeItemUid === uid) {
               activeItemUid = itemsState[idx]
@@ -5376,6 +5823,18 @@ function openSaidaEpiFormModal(
           const prevLen = itemsState.length;
           commitCurrentItem();
           if (itemsState.length === prevLen) return;
+        }
+
+        const pendingVaried = variedSlotsState.filter((s) => !s.chosenUid);
+        if (pendingVaried.length > 0) {
+          const firstLabels = getKitVariedLabels(pendingVaried[0], epiCats);
+          const firstLabel = firstLabels.subName
+            ? `${firstLabels.catName} › ${firstLabels.subName}`
+            : firstLabels.catName;
+          feedback.className = 'form-feedback form-feedback--error saida-pdv-feedback';
+          feedback.textContent = `Selecione o tamanho/modelo do item variado "${firstLabel}" do kit antes de finalizar.`;
+          if (kitVariadosBox) kitVariadosBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          return;
         }
 
         if (itemsState.length === 0) {

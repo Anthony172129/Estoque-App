@@ -26,6 +26,9 @@ export const ROLES = {
       manageInventory: true,
       manageEmployees: true,
       accessEpi: true,
+      accessProducao: true,
+      manageRequisicoes: true,
+      editAllProducaoColaboradores: true,
     },
   },
   tecnico_seguranca: {
@@ -44,6 +47,9 @@ export const ROLES = {
       manageInventory: true,
       manageEmployees: true,
       accessEpi: true,
+      accessProducao: false,
+      manageRequisicoes: false,
+      editAllProducaoColaboradores: false,
     },
   },
   almoxarife: {
@@ -62,6 +68,9 @@ export const ROLES = {
       manageInventory: true,
       manageEmployees: true,
       accessEpi: true,
+      accessProducao: true,
+      manageRequisicoes: true,
+      editAllProducaoColaboradores: true,
     },
   },
   engenheiro: {
@@ -80,6 +89,9 @@ export const ROLES = {
       manageInventory: true,
       manageEmployees: true,
       accessEpi: false,
+      accessProducao: false,
+      manageRequisicoes: false,
+      editAllProducaoColaboradores: false,
     },
   },
   supervisor: {
@@ -98,6 +110,9 @@ export const ROLES = {
       manageInventory: true,
       manageEmployees: true,
       accessEpi: false,
+      accessProducao: true,
+      manageRequisicoes: true,
+      editAllProducaoColaboradores: true,
     },
   },
   encarregado: {
@@ -114,8 +129,11 @@ export const ROLES = {
       registerEntries: true,
       registerExits: true,
       manageInventory: true,
-      manageEmployees: true,
+      manageEmployees: false,
       accessEpi: false,
+      accessProducao: true,
+      manageRequisicoes: false,
+      editAllProducaoColaboradores: false,
     },
   },
   administrativo: {
@@ -134,6 +152,9 @@ export const ROLES = {
       manageInventory: true,
       manageEmployees: true,
       accessEpi: false,
+      accessProducao: false,
+      manageRequisicoes: false,
+      editAllProducaoColaboradores: false,
     },
   },
 };

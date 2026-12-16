@@ -621,6 +621,16 @@ export async function saveFuncionario(payload, id = null) {
     setor: payload.setor ? payload.setor.trim() : null,
     ativo: payload.ativo !== false,
   };
+  if (payload.encarregado_id !== undefined) {
+    cleanPayload.encarregado_id = payload.encarregado_id
+      ? String(payload.encarregado_id).trim()
+      : null;
+  }
+  if (payload.emprestado_para_id !== undefined) {
+    cleanPayload.emprestado_para_id = payload.emprestado_para_id
+      ? String(payload.emprestado_para_id).trim()
+      : null;
+  }
 
   if (!cleanPayload.nome) throw new Error('Informe o nome do funcionário.');
 
@@ -635,6 +645,8 @@ export async function saveFuncionario(payload, id = null) {
     }
     const item = {
       id: generateId(),
+      encarregado_id: null,
+      emprestado_para_id: null,
       ...cleanPayload,
       created_at: new Date().toISOString(),
     };
@@ -643,23 +655,60 @@ export async function saveFuncionario(payload, id = null) {
     return item;
   }
 
+  const optionalCols = ['encarregado_id', 'emprestado_para_id'];
+  const stripUnsupported = (obj, errMsg) => {
+    const next = { ...obj };
+    optionalCols.forEach((c) => {
+      if (errMsg.includes(c)) delete next[c];
+    });
+    return next;
+  };
+  const hasUnsupportedErr = (errMsg) => optionalCols.some((c) => errMsg.includes(c));
+
   if (id) {
-    const { data, error } = await supabaseClient
+    let payloadToSend = { ...cleanPayload };
+    let { data, error } = await supabaseClient
       .from('funcionarios')
-      .update(cleanPayload)
+      .update(payloadToSend)
       .eq('id', id)
       .select('*')
       .single();
+    for (let attempt = 0; attempt < optionalCols.length && error; attempt += 1) {
+      const msg = String(error.message || '').toLowerCase();
+      if (!hasUnsupportedErr(msg)) break;
+      payloadToSend = stripUnsupported(payloadToSend, msg);
+      const retry = await supabaseClient
+        .from('funcionarios')
+        .update(payloadToSend)
+        .eq('id', id)
+        .select('*')
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
     if (error) throw new Error(translateSupabaseError(error));
     return data;
   }
 
   const user = await getCurrentUser();
-  const { data, error } = await supabaseClient
+  let insertPayload = { ...cleanPayload, created_by: user ? user.id : null };
+  let { data, error } = await supabaseClient
     .from('funcionarios')
-    .insert({ ...cleanPayload, created_by: user ? user.id : null })
+    .insert(insertPayload)
     .select('*')
     .single();
+  for (let attempt = 0; attempt < optionalCols.length && error; attempt += 1) {
+    const msg = String(error.message || '').toLowerCase();
+    if (!hasUnsupportedErr(msg)) break;
+    insertPayload = stripUnsupported(insertPayload, msg);
+    const retry = await supabaseClient
+      .from('funcionarios')
+      .insert(insertPayload)
+      .select('*')
+      .single();
+    data = retry.data;
+    error = retry.error;
+  }
   if (error) throw new Error(translateSupabaseError(error));
   return data;
 }
@@ -2332,9 +2381,19 @@ export async function listEpiBundle() {
         itens: [...(k.itens || [])]
           .sort((a, b) => (a.ordem || 0) - (b.ordem || 0))
           .map((item) => {
-            const epi = db.epis.find((e) => e.id === item.epi_id) || null;
+            const tipo = item.tipo === 'variado' ? 'variado' : 'fixo';
+            const epi =
+              tipo === 'fixo' && item.epi_id
+                ? db.epis.find((e) => e.id === item.epi_id) || null
+                : null;
             return {
               ...item,
+              tipo,
+              epi_id: tipo === 'fixo' ? item.epi_id || null : null,
+              categoria_id: tipo === 'variado' ? item.categoria_id || null : null,
+              subcategoria_id: tipo === 'variado' ? item.subcategoria_id || null : null,
+              categoria_nome: tipo === 'variado' ? item.categoria_nome || null : null,
+              subcategoria_nome: tipo === 'variado' ? item.subcategoria_nome || null : null,
               quantidade: Number(item.quantidade),
               epi: epi
                 ? {
@@ -2436,7 +2495,7 @@ export async function listEpiBundle() {
       .order('created_at', { ascending: false })
       .limit(400);
 
-  const fetchKits = async (withMarca) =>
+  const fetchKits = async (withMarca, withVariados) =>
     supabaseClient
       .from('epi_kits')
       .select(
@@ -2448,6 +2507,7 @@ export async function listEpiBundle() {
         created_at,
         itens:epi_kit_itens (
           id,
+          ${withVariados ? 'tipo, categoria_id, subcategoria_id, categoria_nome, subcategoria_nome,' : ''}
           epi_id,
           quantidade,
           ordem,
@@ -2498,7 +2558,7 @@ export async function listEpiBundle() {
   const [episRes, entradasInitialRes, kitsInitialRes, saidasInitialRes] = await Promise.all([
     supabaseClient.from('epis').select('*').order('nome', { ascending: true }),
     fetchEntradas(true, true),
-    fetchKits(true),
+    fetchKits(true, true),
     fetchSaidas(true, true),
   ]);
 
@@ -2526,8 +2586,27 @@ export async function listEpiBundle() {
   }
 
   let kitsRes = kitsInitialRes;
-  if (kitsRes.error && String(kitsRes.error.message || '').toLowerCase().includes('marca')) {
-    kitsRes = await fetchKits(false);
+  let kitsWithMarca = true;
+  let kitsVariadosReady = true;
+  for (let attempt = 0; attempt < 2 && kitsRes.error; attempt += 1) {
+    const msg = String(kitsRes.error.message || '').toLowerCase();
+    let changed = false;
+    if (kitsWithMarca && msg.includes('marca')) {
+      kitsWithMarca = false;
+      changed = true;
+    }
+    if (
+      kitsVariadosReady &&
+      (msg.includes('tipo') ||
+        msg.includes('categoria_id') ||
+        msg.includes('subcategoria_id') ||
+        msg.includes('categoria_nome'))
+    ) {
+      kitsVariadosReady = false;
+      changed = true;
+    }
+    if (!changed) break;
+    kitsRes = await fetchKits(kitsWithMarca, kitsVariadosReady);
   }
 
   let saidasRes = saidasInitialRes;
@@ -2562,6 +2641,7 @@ export async function listEpiBundle() {
         schemaReady: false,
         precosFotosReady: false,
         itemFotoObsReady: false,
+        kitsVariadosReady: false,
       };
     }
     throw new Error(translateSupabaseError(firstErr));
@@ -2593,7 +2673,15 @@ export async function listEpiBundle() {
     ...k,
     itens: [...(k.itens || [])]
       .sort((a, b) => (a.ordem || 0) - (b.ordem || 0))
-      .map((i) => ({ ...i, quantidade: Number(i.quantidade) })),
+      .map((i) => ({
+        ...i,
+        tipo: i.tipo === 'variado' ? 'variado' : 'fixo',
+        categoria_id: i.categoria_id || null,
+        subcategoria_id: i.subcategoria_id || null,
+        categoria_nome: i.categoria_nome || null,
+        subcategoria_nome: i.subcategoria_nome || null,
+        quantidade: Number(i.quantidade),
+      })),
   }));
 
   const saidas = (saidasRes.data || [])
@@ -2621,7 +2709,32 @@ export async function listEpiBundle() {
     schemaReady: true,
     precosFotosReady,
     itemFotoObsReady,
+    kitsVariadosReady,
   };
+}
+
+export async function listEpisReadOnly() {
+  if (currentMode === 'demo') {
+    const db = ensureDemoEpiStructures(loadDemoDb());
+    return [...(db.epis || [])]
+      .map((e) => ({ ...e, valor_unitario: Number(e.valor_unitario) || 0 }))
+      .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  }
+
+  const { data, error } = await supabaseClient
+    .from('epis')
+    .select('*')
+    .order('nome', { ascending: true });
+
+  if (error) {
+    if (isMissingEpiSchemaError(error)) return [];
+    return [];
+  }
+  return (data || []).map((e) => ({
+    ...e,
+    valor_unitario: Number(e.valor_unitario) || 0,
+    foto_url: e.foto_url || null,
+  }));
 }
 
 export async function saveEpi(payload, id = null) {
@@ -2908,16 +3021,43 @@ export async function saveEpiKit({ nome, descricao = null, itens }, id = null) {
   const cleanNome = (nome || '').trim();
   if (!cleanNome) throw new Error('Informe o nome do Kit.');
   if (!Array.isArray(itens) || itens.length === 0) {
-    throw new Error('Adicione pelo menos um EPI ao Kit.');
+    throw new Error('Adicione pelo menos um item (fixo ou variado) ao Kit.');
   }
 
   const normalized = itens.map((item, idx) => {
+    const tipo = item.tipo === 'variado' ? 'variado' : 'fixo';
     const qty = Number(item.quantidade);
-    if (!item.epi_id) throw new Error(`Selecione o EPI no item #${idx + 1}.`);
     if (!Number.isFinite(qty) || qty <= 0) {
       throw new Error(`Informe uma quantidade válida no item #${idx + 1}.`);
     }
-    return { epi_id: item.epi_id, quantidade: Number(qty.toFixed(2)), ordem: idx };
+    if (tipo === 'variado') {
+      if (!item.categoria_id) {
+        throw new Error(`Selecione a Categoria no item variado #${idx + 1}.`);
+      }
+      return {
+        tipo: 'variado',
+        epi_id: null,
+        categoria_id: String(item.categoria_id),
+        subcategoria_id: item.subcategoria_id ? String(item.subcategoria_id) : null,
+        categoria_nome: item.categoria_nome ? String(item.categoria_nome).trim() : null,
+        subcategoria_nome: item.subcategoria_nome
+          ? String(item.subcategoria_nome).trim()
+          : null,
+        quantidade: Number(qty.toFixed(2)),
+        ordem: idx,
+      };
+    }
+    if (!item.epi_id) throw new Error(`Selecione o EPI fixo no item #${idx + 1}.`);
+    return {
+      tipo: 'fixo',
+      epi_id: item.epi_id,
+      categoria_id: null,
+      subcategoria_id: null,
+      categoria_nome: null,
+      subcategoria_nome: null,
+      quantidade: Number(qty.toFixed(2)),
+      ordem: idx,
+    };
   });
 
   const cleanDesc = descricao ? descricao.trim() : null;
@@ -2974,13 +3114,44 @@ export async function saveEpiKit({ nome, descricao = null, itens }, id = null) {
     kitId = data.id;
   }
 
+  const hasVariados = normalized.some((i) => i.tipo === 'variado');
   const rows = normalized.map((i) => ({
     kit_id: kitId,
+    tipo: i.tipo,
     epi_id: i.epi_id,
+    categoria_id: i.categoria_id,
+    subcategoria_id: i.subcategoria_id,
+    categoria_nome: i.categoria_nome,
+    subcategoria_nome: i.subcategoria_nome,
     quantidade: i.quantidade,
     ordem: i.ordem,
   }));
-  const { error: insErr } = await supabaseClient.from('epi_kit_itens').insert(rows);
+
+  let { error: insErr } = await supabaseClient.from('epi_kit_itens').insert(rows);
+  if (insErr) {
+    const msg = String(insErr.message || '').toLowerCase();
+    if (
+      msg.includes('tipo') ||
+      msg.includes('categoria_id') ||
+      msg.includes('subcategoria_id') ||
+      msg.includes('not-null')
+    ) {
+      if (hasVariados) {
+        throw new Error(
+          'Execute o SQL supabase/migration_producao_kits_variados.sql no Supabase para salvar Kits com itens variados.'
+        );
+      }
+      // Fallback para kits somente com itens fixos antes da migração
+      const legacyRows = normalized.map((i) => ({
+        kit_id: kitId,
+        epi_id: i.epi_id,
+        quantidade: i.quantidade,
+        ordem: i.ordem,
+      }));
+      const retry = await supabaseClient.from('epi_kit_itens').insert(legacyRows);
+      insErr = retry.error;
+    }
+  }
   if (insErr) throw new Error(translateSupabaseError(insErr));
   return { id: kitId };
 }
@@ -3983,5 +4154,290 @@ export async function deleteSubcategoria(subcategoriaId, escopo = 'material') {
     .eq('id', subcategoriaId);
   if (error) throw new Error(translateSupabaseError(error));
 }
+
+// ============================================================================
+// PRODUÇÃO -> REQUISIÇÕES (PEDIDOS DE FERRAMENTAS, MATERIAIS OU OUTROS)
+// ============================================================================
+
+function ensureDemoProducaoStructures(db) {
+  let changed = false;
+  if (!Array.isArray(db.producao_requisicoes)) {
+    db.producao_requisicoes = [];
+    db.nextReqNumero = 1;
+    changed = true;
+  }
+  if (!db.nextReqNumero) {
+    db.nextReqNumero = (db.producao_requisicoes || []).length + 1;
+    changed = true;
+  }
+  if (changed) saveDemoDb(db);
+  return db;
+}
+
+export async function listProducaoRequisicoes() {
+  if (currentMode === 'demo') {
+    const db = ensureDemoProducaoStructures(loadDemoDb());
+    const requisicoes = (db.producao_requisicoes || [])
+      .map((req) => {
+        const sol = db.profiles.find((p) => p.id === req.solicitante_id) || null;
+        const atend = db.profiles.find((p) => p.id === req.atendido_por) || null;
+        return {
+          ...req,
+          solicitante: sol
+            ? { id: sol.id, nome: sol.nome, cargo: sol.cargo }
+            : req.solicitante_nome
+            ? { id: req.solicitante_id, nome: req.solicitante_nome, cargo: null }
+            : null,
+          atendido_por_profile: atend
+            ? { id: atend.id, nome: atend.nome, cargo: atend.cargo }
+            : null,
+          itens: [...(req.itens || [])].sort((a, b) => (a.ordem || 0) - (b.ordem || 0)),
+        };
+      })
+      .sort((a, b) => compareByDateTimeDesc(a, b, 'created_at'));
+
+    return { requisicoes, schemaReady: true };
+  }
+
+  const { data, error } = await supabaseClient
+    .from('producao_requisicoes')
+    .select(
+      `
+      id,
+      numero,
+      solicitante_id,
+      solicitante_nome,
+      frente_obra,
+      prioridade,
+      status,
+      observacao,
+      resposta_almoxarifado,
+      atendido_por,
+      atendido_em,
+      created_at,
+      updated_at,
+      solicitante:profiles!producao_requisicoes_solicitante_id_fkey ( id, nome, cargo ),
+      atendido_por_profile:profiles!producao_requisicoes_atendido_por_fkey ( id, nome, cargo ),
+      itens:producao_requisicao_itens (
+        id,
+        origem,
+        material_id,
+        epi_id,
+        descricao,
+        unidade,
+        quantidade,
+        observacao,
+        ordem
+      )
+    `
+    )
+    .order('created_at', { ascending: false })
+    .order('numero', { ascending: false })
+    .limit(200);
+
+  if (error) {
+    if (isMissingTableError(error)) {
+      return { requisicoes: [], schemaReady: false };
+    }
+    throw new Error(translateSupabaseError(error));
+  }
+
+  const requisicoes = (data || [])
+    .map((r) => ({
+      ...r,
+      itens: [...(r.itens || [])]
+        .sort((a, b) => (a.ordem || 0) - (b.ordem || 0))
+        .map((i) => ({ ...i, quantidade: Number(i.quantidade) || 0 })),
+    }))
+    .sort((a, b) => compareByDateTimeDesc(a, b, 'created_at'));
+
+  return { requisicoes, schemaReady: true };
+}
+
+export async function saveProducaoRequisicao(
+  { frente_obra = null, prioridade = 'normal', observacao = null, itens = [] },
+  id = null
+) {
+  if (!Array.isArray(itens) || itens.length === 0) {
+    throw new Error('Adicione pelo menos um item à requisição.');
+  }
+
+  const cleanPrioridade = prioridade === 'urgente' ? 'urgente' : 'normal';
+  const cleanFrente = frente_obra ? String(frente_obra).trim() : null;
+  const cleanObs = observacao ? String(observacao).trim() : null;
+
+  const normalized = itens.map((it, idx) => {
+    const origem = ['material', 'epi', 'outro'].includes(it.origem)
+      ? it.origem
+      : 'outro';
+    const desc = String(it.descricao || '').trim();
+    const qty = Number(it.quantidade);
+    if (!desc) throw new Error(`Informe a descrição no item #${idx + 1}.`);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      throw new Error(`Informe uma quantidade válida no item #${idx + 1}.`);
+    }
+    return {
+      origem,
+      material_id: origem === 'material' && it.material_id ? String(it.material_id) : null,
+      epi_id: origem === 'epi' && it.epi_id ? String(it.epi_id) : null,
+      descricao: desc,
+      unidade: String(it.unidade || 'un').trim() || 'un',
+      quantidade: Number(qty.toFixed(2)),
+      observacao: it.observacao ? String(it.observacao).trim() : null,
+      ordem: idx,
+    };
+  });
+
+  if (currentMode === 'demo') {
+    const db = ensureDemoProducaoStructures(loadDemoDb());
+    const user = getDemoSessionUser();
+    if (id) {
+      const target = db.producao_requisicoes.find((r) => r.id === id);
+      if (!target) throw new Error('Requisição não encontrada.');
+      target.frente_obra = cleanFrente;
+      target.prioridade = cleanPrioridade;
+      target.observacao = cleanObs;
+      target.itens = normalized.map((i) => ({ id: generateId(), ...i }));
+      target.updated_at = new Date().toISOString();
+      saveDemoDb(db);
+      return target;
+    }
+    const created = {
+      id: generateId(),
+      numero: db.nextReqNumero++,
+      solicitante_id: user ? user.id : null,
+      solicitante_nome: user ? user.nome : null,
+      frente_obra: cleanFrente,
+      prioridade: cleanPrioridade,
+      status: 'pendente',
+      observacao: cleanObs,
+      resposta_almoxarifado: null,
+      atendido_por: null,
+      atendido_em: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      itens: normalized.map((i) => ({ id: generateId(), ...i })),
+    };
+    db.producao_requisicoes.push(created);
+    saveDemoDb(db);
+    return created;
+  }
+
+  let reqId = id;
+  if (reqId) {
+    const { error } = await supabaseClient
+      .from('producao_requisicoes')
+      .update({
+        frente_obra: cleanFrente,
+        prioridade: cleanPrioridade,
+        observacao: cleanObs,
+      })
+      .eq('id', reqId);
+    if (error) throw new Error(translateSupabaseError(error));
+
+    const { error: delErr } = await supabaseClient
+      .from('producao_requisicao_itens')
+      .delete()
+      .eq('requisicao_id', reqId);
+    if (delErr) throw new Error(translateSupabaseError(delErr));
+  } else {
+    const user = await getCurrentUser();
+    const { data, error } = await supabaseClient
+      .from('producao_requisicoes')
+      .insert({
+        solicitante_id: user ? user.id : null,
+        solicitante_nome: user ? user.nome : null,
+        frente_obra: cleanFrente,
+        prioridade: cleanPrioridade,
+        status: 'pendente',
+        observacao: cleanObs,
+      })
+      .select('id, numero')
+      .single();
+    if (error) {
+      if (isMissingTableError(error)) {
+        throw new Error(
+          'Execute o SQL supabase/migration_producao_kits_variados.sql no Supabase para ativar as Requisições de Produção.'
+        );
+      }
+      throw new Error(translateSupabaseError(error));
+    }
+    reqId = data.id;
+  }
+
+  const rows = normalized.map((i) => ({
+    requisicao_id: reqId,
+    ...i,
+  }));
+  const { error: insErr } = await supabaseClient
+    .from('producao_requisicao_itens')
+    .insert(rows);
+  if (insErr) throw new Error(translateSupabaseError(insErr));
+  return { id: reqId };
+}
+
+export async function atualizarStatusProducaoRequisicao(
+  reqId,
+  { status, resposta_almoxarifado = null }
+) {
+  if (!reqId) throw new Error('Requisição inválida.');
+  const valid = ['pendente', 'aprovada', 'atendida', 'cancelada'];
+  if (!valid.includes(status)) throw new Error('Status inválido.');
+
+  const cleanResp = resposta_almoxarifado ? String(resposta_almoxarifado).trim() : null;
+  const nowIso = new Date().toISOString();
+
+  if (currentMode === 'demo') {
+    const db = ensureDemoProducaoStructures(loadDemoDb());
+    const user = getDemoSessionUser();
+    const target = db.producao_requisicoes.find((r) => r.id === reqId);
+    if (!target) throw new Error('Requisição não encontrada.');
+    target.status = status;
+    if (resposta_almoxarifado !== undefined) {
+      target.resposta_almoxarifado = cleanResp;
+    }
+    if (status === 'atendida' || status === 'aprovada') {
+      target.atendido_por = user ? user.id : null;
+      target.atendido_em = nowIso;
+    }
+    target.updated_at = nowIso;
+    saveDemoDb(db);
+    return target;
+  }
+
+  const user = await getCurrentUser();
+  const payload = {
+    status,
+    resposta_almoxarifado: cleanResp,
+    atendido_por: status === 'pendente' ? null : user ? user.id : null,
+    atendido_em: status === 'pendente' ? null : nowIso,
+  };
+  const { data, error } = await supabaseClient
+    .from('producao_requisicoes')
+    .update(payload)
+    .eq('id', reqId)
+    .select('*')
+    .single();
+  if (error) throw new Error(translateSupabaseError(error));
+  return data;
+}
+
+export async function deleteProducaoRequisicao(reqId) {
+  if (!reqId) throw new Error('Requisição inválida.');
+
+  if (currentMode === 'demo') {
+    const db = ensureDemoProducaoStructures(loadDemoDb());
+    db.producao_requisicoes = db.producao_requisicoes.filter((r) => r.id !== reqId);
+    saveDemoDb(db);
+    return;
+  }
+
+  const { error } = await supabaseClient
+    .from('producao_requisicoes')
+    .delete()
+    .eq('id', reqId);
+  if (error) throw new Error(translateSupabaseError(error));
+}
+
 
 
