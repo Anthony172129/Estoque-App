@@ -575,17 +575,19 @@ function bindRequisicoesEvents(container, ctx, canManageReq) {
           onClick: () => confirmDeleteRequisicao(req, ctx),
         });
       }
-      openRowActionMenu(btn, items);
+      openRowActionMenu({ anchorEl: btn, items });
     });
   });
 
-  bindDoubleClickEdit(container, '[data-req-id]', (card) => {
-    const req = (state.requisicoes || []).find((r) => r.id === card.dataset.reqId);
-    if (!req) return;
-    const isOwner = req.solicitante_id && req.solicitante_id === state.user.id;
-    if ((isOwner && req.status === 'pendente') || isAppAdmin(state.user.cargo)) {
-      openRequisicaoModal(req, ctx);
-    }
+  container.querySelectorAll('[data-req-id]').forEach((card) => {
+    bindDoubleClickEdit(card, () => {
+      const req = (state.requisicoes || []).find((r) => r.id === card.dataset.reqId);
+      if (!req) return;
+      const isOwner = req.solicitante_id && req.solicitante_id === state.user.id;
+      if ((isOwner && req.status === 'pendente') || isAppAdmin(state.user.cargo)) {
+        openRequisicaoModal(req, ctx);
+      }
+    });
   });
 }
 
@@ -1114,7 +1116,7 @@ function renderEstoqueReadOnlyMarkup(state) {
   const estTab = state.producaoEstoqueSubTab || 'materiais';
   const isEpi = estTab === 'epis';
   const escopo = isEpi ? 'epi' : 'material';
-  const categorias = getCategoriasByEscopo(state.categorias, escopo);
+  const categorias = getCategoriasByEscopo(state, escopo);
   const rawList = isEpi ? state.epis || [] : state.materiais || [];
 
   const q = normalizeSearchText(state.filters.prodEstoqueSearch || '');
@@ -1122,7 +1124,7 @@ function renderEstoqueReadOnlyMarkup(state) {
   const catFilter = state.filters.prodEstoqueCatId || 'all';
   const subFilter = state.filters.prodEstoqueSubId || null;
 
-  let filtered = filterItemsByCategoria(rawList, catFilter, subFilter, categorias);
+  let filtered = filterItemsByCategoria(rawList, categorias, catFilter, subFilter);
   filtered = filtered.filter((item) => {
     const cur = Number(item.quantidade_atual) || 0;
     const min = Number(item.quantidade_minima) || 0;
@@ -1679,15 +1681,17 @@ function bindColaboradoresProducaoEvents(container, ctx, canManageAllColab) {
         });
       }
 
-      openRowActionMenu(btn, items);
+      openRowActionMenu({ anchorEl: btn, items });
     });
   });
 
-  bindDoubleClickEdit(container, '[data-prod-colab-id]', (row) => {
-    const func = (state.funcionarios || []).find((f) => f.id === row.dataset.prodColabId);
-    if (!func || typeof ctx.onOpenColaborador !== 'function') return;
-    ctx.onOpenColaborador(func, canManageAllColab ? 'dados' : 'historico', {
-      readOnly: !canManageAllColab,
+  container.querySelectorAll('[data-prod-colab-id]').forEach((row) => {
+    bindDoubleClickEdit(row, () => {
+      const func = (state.funcionarios || []).find((f) => f.id === row.dataset.prodColabId);
+      if (!func || typeof ctx.onOpenColaborador !== 'function') return;
+      ctx.onOpenColaborador(func, canManageAllColab ? 'dados' : 'historico', {
+        readOnly: !canManageAllColab,
+      });
     });
   });
 }

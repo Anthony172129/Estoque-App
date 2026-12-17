@@ -889,12 +889,27 @@ export async function saveMaterial(payload, id = null) {
 }
 
 export async function updateCatalogFoto(tableName, recordId, fotoUrl) {
-  if (!recordId || (tableName !== 'materiais' && tableName !== 'epis')) return;
+  if (
+    !recordId ||
+    (tableName !== 'materiais' && tableName !== 'epis' && tableName !== 'tubos')
+  ) {
+    return;
+  }
   const cleanUrl = fotoUrl ? String(fotoUrl).trim() : null;
 
   if (currentMode === 'demo') {
-    const db = tableName === 'epis' ? ensureDemoEpiStructures(loadDemoDb()) : loadDemoDb();
-    const list = tableName === 'epis' ? db.epis : db.materiais;
+    const db =
+      tableName === 'epis'
+        ? ensureDemoEpiStructures(loadDemoDb())
+        : tableName === 'tubos'
+        ? ensureDemoTubosStructures(loadDemoDb())
+        : loadDemoDb();
+    const list =
+      tableName === 'epis'
+        ? db.epis
+        : tableName === 'tubos'
+        ? db.tubos
+        : db.materiais;
     const item = (list || []).find((row) => row.id === recordId);
     if (item) {
       item.foto_url = cleanUrl;
@@ -3838,8 +3853,26 @@ export async function listCategoriasBundle() {
   };
 }
 
+function normalizeCategoriaEscopo(escopo) {
+  if (escopo === 'epi') return 'epi';
+  if (escopo === 'tubo') return 'tubo';
+  return 'material';
+}
+
+function getEscopoTable(cleanEscopo) {
+  if (cleanEscopo === 'epi') return 'epis';
+  if (cleanEscopo === 'tubo') return 'tubos';
+  return 'materiais';
+}
+
+function getDemoEscopoList(db, cleanEscopo) {
+  if (cleanEscopo === 'epi') return db.epis || [];
+  if (cleanEscopo === 'tubo') return db.tubos || [];
+  return db.materiais || [];
+}
+
 export async function saveCategoria({ escopo, nome, pendingSubcategorias = [] }, id = null) {
-  const cleanEscopo = escopo === 'epi' ? 'epi' : 'material';
+  const cleanEscopo = normalizeCategoriaEscopo(escopo);
   const cleanNome = String(nome || '').trim();
   if (!cleanNome) throw new Error('Informe o nome da categoria.');
 
@@ -3859,8 +3892,7 @@ export async function saveCategoria({ escopo, nome, pendingSubcategorias = [] },
       if (idx === -1) throw new Error('Categoria não encontrada.');
       db.categorias[idx] = { ...db.categorias[idx], nome: cleanNome };
       saved = db.categorias[idx];
-      // Atualiza texto de categoria nos itens vinculados
-      const targetList = cleanEscopo === 'epi' ? db.epis || [] : db.materiais || [];
+      const targetList = getDemoEscopoList(db, cleanEscopo);
       targetList.forEach((item) => {
         if (item.categoria_id === id) {
           item.categoria = cleanNome;
@@ -3916,8 +3948,7 @@ export async function saveCategoria({ escopo, nome, pendingSubcategorias = [] },
     }
     saved = data;
 
-    // Sincroniza texto `categoria` nos itens vinculados (ignora erro se coluna não existir)
-    const table = cleanEscopo === 'epi' ? 'epis' : 'materiais';
+    const table = getEscopoTable(cleanEscopo);
     try {
       await supabaseClient
         .from(table)
@@ -3943,6 +3974,11 @@ export async function saveCategoria({ escopo, nome, pendingSubcategorias = [] },
           'Execute o SQL supabase/migration_categorias_subcategorias.sql no Supabase antes de cadastrar categorias.'
         );
       }
+      if (error.code === '23514' && cleanEscopo === 'tubo') {
+        throw new Error(
+          'Execute o SQL supabase/migration_estoque_tubos.sql no Supabase para liberar categorias exclusivas de Tubos.'
+        );
+      }
       if (error.code === '23505') {
         throw new Error('Já existe uma categoria com este nome.');
       }
@@ -3951,7 +3987,6 @@ export async function saveCategoria({ escopo, nome, pendingSubcategorias = [] },
     saved = data;
   }
 
-  // Insere subcategorias pendentes criadas junto com a nova categoria
   if (Array.isArray(pendingSubcategorias) && pendingSubcategorias.length > 0 && saved && saved.id) {
     const user = await getCurrentUser();
     const seen = new Set();
@@ -3981,14 +4016,14 @@ export async function saveCategoria({ escopo, nome, pendingSubcategorias = [] },
 
 export async function deleteCategoria(categoriaId, escopo = 'material') {
   if (!categoriaId) throw new Error('Categoria inválida.');
-  const cleanEscopo = escopo === 'epi' ? 'epi' : 'material';
+  const cleanEscopo = normalizeCategoriaEscopo(escopo);
 
   if (currentMode === 'demo') {
     const db = ensureDemoCategoriasStructures(loadDemoDb());
     const cat = db.categorias.find((c) => c.id === categoriaId);
     db.categorias = db.categorias.filter((c) => c.id !== categoriaId);
     db.subcategorias = db.subcategorias.filter((s) => s.categoria_id !== categoriaId);
-    const targetList = cleanEscopo === 'epi' ? db.epis || [] : db.materiais || [];
+    const targetList = getDemoEscopoList(db, cleanEscopo);
     targetList.forEach((item) => {
       if (
         item.categoria_id === categoriaId ||
@@ -4000,15 +4035,14 @@ export async function deleteCategoria(categoriaId, escopo = 'material') {
         item.categoria_id = null;
         item.subcategoria_id = null;
         item.subcategoria = null;
-        item.categoria = cleanEscopo === 'material' ? 'Geral' : null;
+        item.categoria = cleanEscopo === 'epi' ? null : 'Geral';
       }
     });
     saveDemoDb(db);
     return;
   }
 
-  // Limpa texto de categoria/subcategoria nos itens vinculados antes de remover
-  const table = cleanEscopo === 'epi' ? 'epis' : 'materiais';
+  const table = getEscopoTable(cleanEscopo);
   try {
     await supabaseClient
       .from(table)
@@ -4016,7 +4050,7 @@ export async function deleteCategoria(categoriaId, escopo = 'material') {
         categoria_id: null,
         subcategoria_id: null,
         subcategoria: null,
-        categoria: cleanEscopo === 'material' ? 'Geral' : null,
+        categoria: cleanEscopo === 'epi' ? null : 'Geral',
       })
       .eq('categoria_id', categoriaId);
   } catch {
@@ -4034,7 +4068,7 @@ export async function saveSubcategoria({ categoria_id, nome, escopo = 'material'
   const cleanNome = String(nome || '').trim();
   if (!categoria_id) throw new Error('Selecione a categoria.');
   if (!cleanNome) throw new Error('Informe o nome da subcategoria.');
-  const cleanEscopo = escopo === 'epi' ? 'epi' : 'material';
+  const cleanEscopo = normalizeCategoriaEscopo(escopo);
 
   if (currentMode === 'demo') {
     const db = ensureDemoCategoriasStructures(loadDemoDb());
@@ -4050,7 +4084,7 @@ export async function saveSubcategoria({ categoria_id, nome, escopo = 'material'
       const idx = db.subcategorias.findIndex((s) => s.id === id);
       if (idx === -1) throw new Error('Subcategoria não encontrada.');
       db.subcategorias[idx] = { ...db.subcategorias[idx], nome: cleanNome };
-      const targetList = cleanEscopo === 'epi' ? db.epis || [] : db.materiais || [];
+      const targetList = getDemoEscopoList(db, cleanEscopo);
       targetList.forEach((item) => {
         if (item.subcategoria_id === id) {
           item.subcategoria = cleanNome;
@@ -4084,7 +4118,7 @@ export async function saveSubcategoria({ categoria_id, nome, escopo = 'material'
       }
       throw new Error(translateSupabaseError(error));
     }
-    const table = cleanEscopo === 'epi' ? 'epis' : 'materiais';
+    const table = getEscopoTable(cleanEscopo);
     try {
       await supabaseClient
         .from(table)
@@ -4122,12 +4156,12 @@ export async function saveSubcategoria({ categoria_id, nome, escopo = 'material'
 
 export async function deleteSubcategoria(subcategoriaId, escopo = 'material') {
   if (!subcategoriaId) throw new Error('Subcategoria inválida.');
-  const cleanEscopo = escopo === 'epi' ? 'epi' : 'material';
+  const cleanEscopo = normalizeCategoriaEscopo(escopo);
 
   if (currentMode === 'demo') {
     const db = ensureDemoCategoriasStructures(loadDemoDb());
     db.subcategorias = db.subcategorias.filter((s) => s.id !== subcategoriaId);
-    const targetList = cleanEscopo === 'epi' ? db.epis || [] : db.materiais || [];
+    const targetList = getDemoEscopoList(db, cleanEscopo);
     targetList.forEach((item) => {
       if (item.subcategoria_id === subcategoriaId) {
         item.subcategoria_id = null;
@@ -4138,7 +4172,7 @@ export async function deleteSubcategoria(subcategoriaId, escopo = 'material') {
     return;
   }
 
-  const table = cleanEscopo === 'epi' ? 'epis' : 'materiais';
+  const table = getEscopoTable(cleanEscopo);
   try {
     await supabaseClient
       .from(table)
@@ -4437,6 +4471,455 @@ export async function deleteProducaoRequisicao(reqId) {
     .delete()
     .eq('id', reqId);
   if (error) throw new Error(translateSupabaseError(error));
+}
+
+// ============================================================================
+// ESTOQUE DE TUBOS (100% SEPARADO DE MATERIAIS)
+// ============================================================================
+
+function ensureDemoTubosStructures(db) {
+  let changed = false;
+  if (!Array.isArray(db.tubos)) {
+    db.tubos = [];
+    changed = true;
+  }
+  if (!Array.isArray(db.tubo_movimentacoes)) {
+    db.tubo_movimentacoes = [];
+    changed = true;
+  }
+  if (changed) saveDemoDb(db);
+  return db;
+}
+
+export async function listTubosBundle() {
+  if (currentMode === 'demo') {
+    const db = ensureDemoTubosStructures(loadDemoDb());
+    const tubos = [...(db.tubos || [])]
+      .map((t) => ({
+        ...t,
+        quantidade_atual: Number(t.quantidade_atual) || 0,
+        estoque_minimo: Number(t.estoque_minimo) || 0,
+      }))
+      .sort((a, b) => (a.nome || '').localeCompare(b.nome || '', 'pt-BR'));
+
+    const movimentacoes = [...(db.tubo_movimentacoes || [])]
+      .map((m) => {
+        const tubo = (db.tubos || []).find((t) => t.id === m.tubo_id) || null;
+        const func = m.funcionario_id
+          ? (db.funcionarios || []).find((f) => f.id === m.funcionario_id) || null
+          : null;
+        const autor = m.registrado_por
+          ? (db.profiles || []).find((p) => p.id === m.registrado_por) || null
+          : null;
+        return {
+          ...m,
+          quantidade: Number(m.quantidade) || 0,
+          fotos_urls: Array.isArray(m.fotos_urls) ? m.fotos_urls : [],
+          tubo: tubo
+            ? {
+                id: tubo.id,
+                codigo: tubo.codigo,
+                codigo_barras: tubo.codigo_barras || null,
+                nome: tubo.nome,
+                marca: tubo.marca || null,
+                unidade: tubo.unidade,
+                categoria: tubo.categoria,
+              }
+            : null,
+          funcionario: func
+            ? {
+                id: func.id,
+                nome: func.nome,
+                matricula: func.matricula,
+                cargo: func.cargo,
+                setor: func.setor,
+              }
+            : null,
+          registrado_por_profile: autor
+            ? { id: autor.id, nome: autor.nome, cargo: autor.cargo }
+            : null,
+        };
+      })
+      .sort((a, b) => compareByDateTimeDesc(a, b, 'data_movimentacao'));
+
+    return { tubos, movimentacoes, schemaReady: true };
+  }
+
+  const [tubosRes, movsRes] = await Promise.all([
+    supabaseClient
+      .from('tubos')
+      .select('*')
+      .eq('ativo', true)
+      .order('nome', { ascending: true }),
+    supabaseClient
+      .from('tubo_movimentacoes')
+      .select(
+        `
+        id,
+        tipo,
+        tubo_id,
+        quantidade,
+        funcionario_id,
+        fornecedor,
+        observacao,
+        fotos_urls,
+        data_movimentacao,
+        created_at,
+        tubo:tubos ( id, codigo, codigo_barras, nome, marca, unidade, categoria ),
+        funcionario:funcionarios ( id, nome, matricula, cargo, setor ),
+        registrado_por_profile:profiles!tubo_movimentacoes_registrado_por_fkey ( id, nome, cargo )
+      `
+      )
+      .order('data_movimentacao', { ascending: false })
+      .order('created_at', { ascending: false })
+      .limit(300),
+  ]);
+
+  if (tubosRes.error) {
+    if (isMissingTableError(tubosRes.error)) {
+      return { tubos: [], movimentacoes: [], schemaReady: false };
+    }
+    throw new Error(translateSupabaseError(tubosRes.error));
+  }
+
+  const tubos = (tubosRes.data || []).map((t) => ({
+    ...t,
+    quantidade_atual: Number(t.quantidade_atual) || 0,
+    estoque_minimo: Number(t.estoque_minimo) || 0,
+  }));
+
+  let movimentacoes = [];
+  if (!movsRes.error && Array.isArray(movsRes.data)) {
+    movimentacoes = movsRes.data
+      .map((m) => ({
+        ...m,
+        quantidade: Number(m.quantidade) || 0,
+        fotos_urls: Array.isArray(m.fotos_urls) ? m.fotos_urls : [],
+      }))
+      .sort((a, b) => compareByDateTimeDesc(a, b, 'data_movimentacao'));
+  }
+
+  return { tubos, movimentacoes, schemaReady: true };
+}
+
+export async function saveTubo(payload, id = null) {
+  const clean = {
+    codigo: payload.codigo ? String(payload.codigo).trim().toUpperCase() : null,
+    codigo_barras: payload.codigo_barras ? String(payload.codigo_barras).trim() : null,
+    nome: String(payload.nome || '').trim(),
+    marca: payload.marca ? String(payload.marca).trim() : null,
+    categoria: String(payload.categoria || 'Geral').trim() || 'Geral',
+    categoria_id: payload.categoria_id ? String(payload.categoria_id) : null,
+    subcategoria: payload.subcategoria ? String(payload.subcategoria).trim() : null,
+    subcategoria_id: payload.subcategoria_id ? String(payload.subcategoria_id) : null,
+    unidade: String(payload.unidade || 'un').trim() || 'un',
+    estoque_minimo: Math.max(0, Number(payload.estoque_minimo) || 0),
+    localizacao: payload.localizacao ? String(payload.localizacao).trim() : null,
+    observacao: payload.observacao ? String(payload.observacao).trim() : null,
+    foto_url: payload.foto_url !== undefined ? payload.foto_url || null : undefined,
+  };
+
+  if (!clean.nome) throw new Error('Informe o nome do tubo / item.');
+  if (clean.foto_url === undefined) delete clean.foto_url;
+
+  const hasExplicitQty =
+    payload.quantidade_atual !== undefined &&
+    payload.quantidade_atual !== null &&
+    String(payload.quantidade_atual).trim() !== '';
+
+  if (!id || hasExplicitQty) {
+    const qtyNum = Number(payload.quantidade_atual);
+    if (hasExplicitQty && (!Number.isFinite(qtyNum) || qtyNum < 0)) {
+      throw new Error('Informe uma quantidade válida (maior ou igual a zero).');
+    }
+    clean.quantidade_atual = Math.max(0, Number.isFinite(qtyNum) ? qtyNum : 0);
+  }
+
+  if (currentMode === 'demo') {
+    const db = ensureDemoTubosStructures(loadDemoDb());
+    if (clean.codigo) {
+      const dup = (db.tubos || []).find(
+        (t) => t.codigo && t.codigo.toUpperCase() === clean.codigo && t.id !== id
+      );
+      if (dup) throw new Error('Já existe um item de tubo cadastrado com este código.');
+    }
+    if (id) {
+      const idx = (db.tubos || []).findIndex((t) => t.id === id);
+      if (idx === -1) throw new Error('Item de tubo não encontrado.');
+      db.tubos[idx] = { ...db.tubos[idx], ...clean, updated_at: new Date().toISOString() };
+      saveDemoDb(db);
+      return db.tubos[idx];
+    }
+    const created = {
+      id: generateId(),
+      ...clean,
+      ativo: true,
+      created_at: new Date().toISOString(),
+    };
+    db.tubos.push(created);
+    saveDemoDb(db);
+    return created;
+  }
+
+  if (id) {
+    const { data, error } = await supabaseClient
+      .from('tubos')
+      .update(clean)
+      .eq('id', id)
+      .select('*')
+      .single();
+    if (error) {
+      if (isMissingTableError(error)) {
+        throw new Error(
+          'Execute o SQL supabase/migration_estoque_tubos.sql no Supabase para ativar o Estoque de Tubos.'
+        );
+      }
+      throw new Error(translateSupabaseError(error));
+    }
+    return data;
+  }
+
+  const user = await getCurrentUser();
+  const { data, error } = await supabaseClient
+    .from('tubos')
+    .insert({ ...clean, created_by: user ? user.id : null })
+    .select('*')
+    .single();
+  if (error) {
+    if (isMissingTableError(error)) {
+      throw new Error(
+        'Execute o SQL supabase/migration_estoque_tubos.sql no Supabase para ativar o Estoque de Tubos.'
+      );
+    }
+    throw new Error(translateSupabaseError(error));
+  }
+  return data;
+}
+
+export async function deleteTubo(tuboId) {
+  if (!tuboId) throw new Error('Item de tubo inválido.');
+
+  if (currentMode === 'demo') {
+    const current = getDemoSessionUser();
+    if (!current || !isAppAdmin(current.cargo)) {
+      throw new Error('Apenas o Admin do app pode apagar itens do estoque de tubos.');
+    }
+    const db = ensureDemoTubosStructures(loadDemoDb());
+    db.tubo_movimentacoes = (db.tubo_movimentacoes || []).filter(
+      (m) => m.tubo_id !== tuboId
+    );
+    db.tubos = (db.tubos || []).filter((t) => t.id !== tuboId);
+    saveDemoDb(db);
+    return;
+  }
+
+  const { data: linkedMovs, error: movCheckErr } = await supabaseClient
+    .from('tubo_movimentacoes')
+    .select('id, tipo')
+    .eq('tubo_id', tuboId)
+    .limit(5);
+
+  if (!movCheckErr && linkedMovs && linkedMovs.length > 0) {
+    throw new Error(
+      'Este item possui movimentações (entradas/saídas) registradas. Estorne-as antes de excluir o item.'
+    );
+  }
+
+  const { error } = await supabaseClient.from('tubos').delete().eq('id', tuboId);
+  if (error) throw new Error(translateSupabaseError(error));
+}
+
+export async function registrarTuboMovimentacao({
+  tipo,
+  tubo_id,
+  quantidade,
+  funcionario_id = null,
+  fornecedor = null,
+  observacao = null,
+  data_movimentacao = null,
+  fotos_urls = [],
+}) {
+  const qty = Number(quantidade);
+  if (tipo !== 'entrada' && tipo !== 'saida') {
+    throw new Error('Tipo de movimentação inválido.');
+  }
+  if (!tubo_id) throw new Error('Selecione o item de tubo.');
+  if (!Number.isFinite(qty) || qty <= 0) {
+    throw new Error('Informe uma quantidade maior que zero.');
+  }
+
+  const isoDate = data_movimentacao
+    ? new Date(data_movimentacao).toISOString()
+    : new Date().toISOString();
+  const cleanFotos = Array.isArray(fotos_urls) ? fotos_urls.filter(Boolean) : [];
+
+  if (currentMode === 'demo') {
+    const db = ensureDemoTubosStructures(loadDemoDb());
+    const user = getDemoSessionUser();
+    const tubo = (db.tubos || []).find((t) => t.id === tubo_id);
+    if (!tubo) throw new Error('Item de tubo não encontrado.');
+
+    if (tipo === 'saida') {
+      if (Number(tubo.quantidade_atual) < qty) {
+        throw new Error(
+          `Estoque insuficiente. Disponível: ${tubo.quantidade_atual} ${tubo.unidade}.`
+        );
+      }
+      tubo.quantidade_atual = Number((Number(tubo.quantidade_atual) - qty).toFixed(2));
+    } else {
+      tubo.quantidade_atual = Number((Number(tubo.quantidade_atual) + qty).toFixed(2));
+    }
+
+    const mov = {
+      id: generateId(),
+      tipo,
+      tubo_id,
+      quantidade: qty,
+      funcionario_id: tipo === 'saida' ? funcionario_id || null : null,
+      fornecedor: tipo === 'entrada' && fornecedor ? String(fornecedor).trim() : null,
+      observacao: observacao ? String(observacao).trim() : null,
+      fotos_urls: cleanFotos,
+      registrado_por: user ? user.id : null,
+      data_movimentacao: isoDate,
+      created_at: new Date().toISOString(),
+    };
+    db.tubo_movimentacoes.push(mov);
+    saveDemoDb(db);
+    return mov;
+  }
+
+  const { data, error } = await supabaseClient.rpc('registrar_tubo_movimentacao', {
+    p_tipo: tipo,
+    p_tubo_id: tubo_id,
+    p_quantidade: qty,
+    p_funcionario_id: tipo === 'saida' ? funcionario_id || null : null,
+    p_fornecedor: tipo === 'entrada' && fornecedor ? String(fornecedor).trim() : null,
+    p_observacao: observacao ? String(observacao).trim() : null,
+    p_data_movimentacao: isoDate,
+    p_fotos_urls: cleanFotos,
+  });
+
+  if (error) {
+    if (isMissingTableError(error)) {
+      throw new Error(
+        'Execute o SQL supabase/migration_estoque_tubos.sql no Supabase para registrar movimentações de Tubos.'
+      );
+    }
+    throw new Error(translateSupabaseError(error));
+  }
+  return data;
+}
+
+export async function estornarTuboMovimentacao(movId) {
+  if (!movId) throw new Error('Movimentação inválida.');
+
+  if (currentMode === 'demo') {
+    const db = ensureDemoTubosStructures(loadDemoDb());
+    const idx = (db.tubo_movimentacoes || []).findIndex((m) => m.id === movId);
+    if (idx === -1) throw new Error('Movimentação não encontrada.');
+    const mov = db.tubo_movimentacoes[idx];
+    const tubo = (db.tubos || []).find((t) => t.id === mov.tubo_id);
+    if (tubo) {
+      if (mov.tipo === 'entrada') {
+        if (Number(tubo.quantidade_atual) < Number(mov.quantidade)) {
+          throw new Error(
+            'Não é possível estornar esta entrada pois o saldo atual é menor que a quantidade lançada.'
+          );
+        }
+        tubo.quantidade_atual = Number(
+          (Number(tubo.quantidade_atual) - Number(mov.quantidade)).toFixed(2)
+        );
+      } else {
+        tubo.quantidade_atual = Number(
+          (Number(tubo.quantidade_atual) + Number(mov.quantidade)).toFixed(2)
+        );
+      }
+    }
+    db.tubo_movimentacoes.splice(idx, 1);
+    saveDemoDb(db);
+    return;
+  }
+
+  const { error } = await supabaseClient.rpc('estornar_tubo_movimentacao', {
+    p_mov_id: movId,
+  });
+  if (error) throw new Error(translateSupabaseError(error));
+}
+
+export async function listTuboHistory(tuboId) {
+  if (!tuboId) return [];
+
+  if (currentMode === 'demo') {
+    const db = ensureDemoTubosStructures(loadDemoDb());
+    return (db.tubo_movimentacoes || [])
+      .filter((m) => m.tubo_id === tuboId)
+      .map((m) => {
+        const func = m.funcionario_id
+          ? (db.funcionarios || []).find((f) => f.id === m.funcionario_id) || null
+          : null;
+        const autor = m.registrado_por
+          ? (db.profiles || []).find((p) => p.id === m.registrado_por) || null
+          : null;
+        return {
+          id: m.id,
+          tipo: m.tipo,
+          quantidade: Number(m.quantidade) || 0,
+          data: m.data_movimentacao || m.created_at,
+          detalhe:
+            m.tipo === 'saida'
+              ? func
+                ? `${func.nome}${func.cargo ? ` (${func.cargo})` : ''}`
+                : 'Saída de tubo'
+              : m.fornecedor || 'Entrada no estoque',
+          observacao: m.observacao || null,
+          autor: autor ? autor.nome : null,
+          fotos_urls: Array.isArray(m.fotos_urls) ? m.fotos_urls : [],
+        };
+      })
+      .sort((a, b) => compareByDateTimeDesc(a, b, 'data'));
+  }
+
+  const { data, error } = await supabaseClient
+    .from('tubo_movimentacoes')
+    .select(
+      `
+      id,
+      tipo,
+      quantidade,
+      fornecedor,
+      observacao,
+      fotos_urls,
+      data_movimentacao,
+      created_at,
+      funcionario:funcionarios ( nome, cargo ),
+      registrado_por_profile:profiles!tubo_movimentacoes_registrado_por_fkey ( nome )
+    `
+    )
+    .eq('tubo_id', tuboId)
+    .order('data_movimentacao', { ascending: false })
+    .order('created_at', { ascending: false })
+    .limit(200);
+
+  if (error) {
+    if (isMissingTableError(error)) return [];
+    throw new Error(translateSupabaseError(error));
+  }
+
+  return (data || []).map((m) => ({
+    id: m.id,
+    tipo: m.tipo,
+    quantidade: Number(m.quantidade) || 0,
+    data: m.data_movimentacao || m.created_at,
+    detalhe:
+      m.tipo === 'saida'
+        ? m.funcionario
+          ? `${m.funcionario.nome}${m.funcionario.cargo ? ` (${m.funcionario.cargo})` : ''}`
+          : 'Saída de tubo'
+        : m.fornecedor || 'Entrada no estoque',
+    observacao: m.observacao || null,
+    autor: m.registrado_por_profile ? m.registrado_por_profile.nome : null,
+    fotos_urls: Array.isArray(m.fotos_urls) ? m.fotos_urls : [],
+  }));
 }
 
 

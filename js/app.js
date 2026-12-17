@@ -59,12 +59,14 @@ import {
   listEpiBundle,
   listEpisReadOnly,
   listProducaoRequisicoes,
+  listTubosBundle,
   listMaterialHistory,
   listCategoriasBundle,
 } from './dataService.js';
 import { renderEpiView, handleEpiShortcut } from './epiView.js';
 import { renderRelatorioView } from './relatorioView.js';
 import { renderProducaoView, handleProducaoShortcut } from './producaoView.js';
+import { renderTubosEstoqueSection, handleTubosShortcut } from './tubosView.js';
 import {
   getCategoriasByEscopo,
   resolveItemCategoria,
@@ -124,7 +126,9 @@ const state = {
   saidasSubTab: 'nao_assinadas', // 'nao_assinadas' | 'assinadas' | 'continuo' | 'finalizadas'
   producaoSubTab: 'requisicoes', // 'requisicoes' | 'estoque' | 'colaboradores'
   producaoEstoqueSubTab: 'materiais', // 'materiais' | 'epis'
+  estoqueAreaTab: 'materiais', // 'materiais' | 'tubos'
   estoqueSubTab: 'materiais', // 'materiais' | 'entradas'
+  tubosSubTab: 'itens', // 'itens' | 'entradas' | 'saidas'
   epiSubTab: 'catalogo', // 'catalogo' | 'kits' | 'saidas' | 'gastos'
   relatorioSubTab: 'materiais', // 'materiais' | 'epis' | 'tubos'
   sidenavExpanded: localStorage.getItem(SIDENAV_EXPANDED_KEY) === 'true',
@@ -159,6 +163,9 @@ const state = {
   epiPrecosFotosReady: true,
   epiItemFotoObsReady: true,
   expandedEpiNotaIds: new Set(),
+  tubos: [],
+  tuboMovimentacoes: [],
+  tubosSchemaReady: true,
   requisicoes: [],
   requisicoesSchemaReady: true,
   expandedReqIds: new Set(),
@@ -166,8 +173,10 @@ const state = {
   categoriasSchemaReady: true,
   expandedMaterialCatIds: new Set(),
   expandedEpiCatIds: new Set(),
+  expandedTuboCatIds: new Set(),
   selectedMaterialId: null,
   selectedEpiId: null,
+  selectedTuboId: null,
   selectedNotaId: null,
   selectedFuncId: null,
   profiles: [],
@@ -191,6 +200,11 @@ const state = {
     estoqueCategoriaId: 'all',
     estoqueSubcategoriaId: null,
     entradasSearch: '',
+    tubosSearch: '',
+    tubosStatus: 'all',
+    tubosCategoriaId: 'all',
+    tubosSubcategoriaId: null,
+    tubosMovSearch: '',
     funcionariosSearch: '',
     funcionariosStatus: 'active',
     epiSearch: '',
@@ -482,7 +496,28 @@ function initKeyboardShortcuts() {
       !isEditableKeyboardTarget(e.target)
     ) {
       const delta = e.key === 'ArrowDown' ? 1 : -1;
-      if (state.route === 'estoque' && state.estoqueSubTab === 'materiais') {
+      if (
+        state.route === 'estoque' &&
+        state.estoqueAreaTab === 'tubos' &&
+        state.tubosSubTab === 'itens'
+      ) {
+        const nextId = moveSelectedTableRow(
+          'tr[data-tubo-row]',
+          'data-tubo-row',
+          state.selectedTuboId,
+          delta
+        );
+        if (nextId) {
+          e.preventDefault();
+          state.selectedTuboId = nextId;
+        }
+        return;
+      }
+      if (
+        state.route === 'estoque' &&
+        state.estoqueAreaTab !== 'tubos' &&
+        state.estoqueSubTab === 'materiais'
+      ) {
         const nextId = moveSelectedTableRow(
           'tr[data-material-row]',
           'data-material-row',
@@ -554,7 +589,24 @@ function initKeyboardShortcuts() {
         handleApagarNotaSaida(nota);
         return;
       }
-      if (state.route === 'estoque' && state.estoqueSubTab === 'materiais') {
+      if (
+        state.route === 'estoque' &&
+        state.estoqueAreaTab === 'tubos' &&
+        state.tubosSubTab === 'itens'
+      ) {
+        e.preventDefault();
+        closeRowActionMenu();
+        handleTubosShortcut('Delete', {
+          state,
+          onRefresh: (silent = false) => refreshDataAndRender(silent),
+        });
+        return;
+      }
+      if (
+        state.route === 'estoque' &&
+        state.estoqueAreaTab !== 'tubos' &&
+        state.estoqueSubTab === 'materiais'
+      ) {
         const mat = state.materiais.find((m) => m.id === state.selectedMaterialId);
         if (!mat) {
           showToast('Selecione um item da lista para excluir com Delete.', 'info');
@@ -613,7 +665,12 @@ function initKeyboardShortcuts() {
         }
         break;
       case 'estoque':
-        if (e.key === 'F2') {
+        if (state.estoqueAreaTab === 'tubos') {
+          handleTubosShortcut(e.key, {
+            state,
+            onRefresh: (silent = false) => refreshDataAndRender(silent),
+          });
+        } else if (e.key === 'F2') {
           openMaterialModal();
         } else if (e.key === 'F3') {
           if (state.estoqueSubTab === 'materiais') {
@@ -732,6 +789,7 @@ async function loadAllData() {
       episReadOnly,
       catBundle,
       reqBundle,
+      tubosBundle,
     ] = await Promise.all([
       listMateriais(),
       listFuncionarios(),
@@ -754,6 +812,7 @@ async function loadAllData() {
       canSeeProducao
         ? listProducaoRequisicoes()
         : Promise.resolve({ requisicoes: [], schemaReady: true }),
+      listTubosBundle(),
     ]);
     state.materiais = materiais;
     state.funcionarios = funcionarios;
@@ -772,6 +831,9 @@ async function loadAllData() {
     state.epiSchemaReady = epiBundle.schemaReady !== false;
     state.epiPrecosFotosReady = epiBundle.precosFotosReady !== false;
     state.epiItemFotoObsReady = epiBundle.itemFotoObsReady !== false;
+    state.tubos = tubosBundle.tubos || [];
+    state.tuboMovimentacoes = tubosBundle.movimentacoes || [];
+    state.tubosSchemaReady = tubosBundle.schemaReady !== false;
     state.requisicoes = reqBundle.requisicoes || [];
     state.requisicoesSchemaReady = reqBundle.schemaReady !== false;
     state.categorias = catBundle.categorias || [];
@@ -1047,6 +1109,10 @@ async function handleLogout() {
     state.epiKits = [];
     state.epiSaidas = [];
     state.expandedEpiNotaIds.clear();
+    state.tubos = [];
+    state.tuboMovimentacoes = [];
+    state.expandedTuboCatIds.clear();
+    state.selectedTuboId = null;
     state.requisicoes = [];
     state.expandedReqIds.clear();
     state.categorias = [];
@@ -1069,7 +1135,9 @@ function renderMainView() {
 
   closeRowActionMenu();
   const isWideCatalog =
-    (state.route === 'estoque' && state.estoqueSubTab === 'materiais') ||
+    (state.route === 'estoque' &&
+      ((state.estoqueAreaTab !== 'tubos' && state.estoqueSubTab === 'materiais') ||
+        (state.estoqueAreaTab === 'tubos' && state.tubosSubTab === 'itens'))) ||
     (state.route === 'epi' && state.epiSubTab === 'catalogo');
   container.classList.toggle('main-content--wide', isWideCatalog);
 
@@ -2360,12 +2428,84 @@ function renderSaidasView(container, slideDirection = null) {
 
 function renderEstoqueView(container, slideDirection = null) {
   closeRowActionMenu();
+  const areaTabs = ['materiais', 'tubos'];
+  const activeAreaTab = areaTabs.includes(state.estoqueAreaTab)
+    ? state.estoqueAreaTab
+    : 'materiais';
+  const isTubosArea = activeAreaTab === 'tubos';
+
   const estoqueTabs = ['materiais', 'entradas'];
   const activeEstoqueTab = estoqueTabs.includes(state.estoqueSubTab)
     ? state.estoqueSubTab
     : 'materiais';
   const isMateriaisTab = activeEstoqueTab === 'materiais';
-  container.classList.toggle('main-content--wide', isMateriaisTab);
+
+  const isWide = isTubosArea
+    ? (state.tubosSubTab || 'itens') === 'itens'
+    : isMateriaisTab;
+  container.classList.toggle('main-content--wide', isWide);
+
+  const topTabsHtml = `
+    <div class="top-tabs" role="tablist" aria-label="Estoques">
+      <button
+        type="button"
+        role="tab"
+        class="top-tab ${!isTubosArea ? 'top-tab--active' : ''}"
+        data-estoque-area-tab="materiais"
+        aria-selected="${!isTubosArea}"
+      >
+        Materiais
+        <span class="count-pill">${(state.materiais || []).length}</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="top-tab ${isTubosArea ? 'top-tab--active' : ''}"
+        data-estoque-area-tab="tubos"
+        aria-selected="${isTubosArea}"
+      >
+        Tubos
+        <span class="count-pill">${(state.tubos || []).length}</span>
+      </button>
+    </div>
+  `;
+
+  if (isTubosArea) {
+    container.innerHTML = `
+      <section class="page">
+        <div class="page-header page-header--stacked">
+          <h1 class="page-title">Estoque</h1>
+        </div>
+
+        ${topTabsHtml}
+
+        <div id="tubos-area-host"></div>
+      </section>
+    `;
+
+    container.querySelectorAll('[data-estoque-area-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextArea = btn.dataset.estoqueAreaTab;
+        if (nextArea === activeAreaTab) return;
+        const dir =
+          areaTabs.indexOf(nextArea) > areaTabs.indexOf(activeAreaTab) ? 'left' : 'right';
+        state.estoqueAreaTab = nextArea;
+        renderEstoqueView(container, dir);
+      });
+    });
+
+    const tubosHost = document.getElementById('tubos-area-host');
+    renderTubosEstoqueSection(
+      tubosHost,
+      {
+        state,
+        onRerender: (dir = null) => renderEstoqueView(container, dir),
+        onRefresh: (silent = false) => refreshDataAndRender(silent),
+      },
+      slideDirection
+    );
+    return;
+  }
 
   const entradas = state.movimentacoes.filter((m) => m.tipo === 'entrada');
   const materialCats = getCategoriasByEscopo(state, 'material');
@@ -2397,6 +2537,8 @@ function renderEstoqueView(container, slideDirection = null) {
       <div class="page-header page-header--stacked">
         <h1 class="page-title">Estoque</h1>
       </div>
+
+      ${topTabsHtml}
 
       <div class="subtabs-bar">
         <div class="segmented" role="tablist" aria-label="Seções do Estoque">
@@ -2458,6 +2600,17 @@ function renderEstoqueView(container, slideDirection = null) {
       </div>
     </section>
   `;
+
+  container.querySelectorAll('[data-estoque-area-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextArea = btn.dataset.estoqueAreaTab;
+      if (nextArea === activeAreaTab) return;
+      const dir =
+        areaTabs.indexOf(nextArea) > areaTabs.indexOf(activeAreaTab) ? 'left' : 'right';
+      state.estoqueAreaTab = nextArea;
+      renderEstoqueView(container, dir);
+    });
+  });
 
   const estoqueHost = document.getElementById('estoque-tab-host');
   if (slideDirection) {

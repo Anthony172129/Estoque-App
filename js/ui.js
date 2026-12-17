@@ -98,9 +98,21 @@ export function renderRoleBadge(roleId, { short = false } = {}) {
   )}">${escapeHtml(label)}</span>`;
 }
 
-export function renderStockStatusBadge(material) {
-  const qty = Number(material.quantidade_atual) || 0;
-  const min = Number(material.estoque_minimo) || 0;
+export function renderStockStatusBadge(materialOrQty, maybeMin) {
+  let qty = 0;
+  let min = 0;
+  if (materialOrQty && typeof materialOrQty === 'object') {
+    qty = Number(materialOrQty.quantidade_atual) || 0;
+    min =
+      Number(
+        materialOrQty.estoque_minimo !== undefined
+          ? materialOrQty.estoque_minimo
+          : materialOrQty.quantidade_minima
+      ) || 0;
+  } else {
+    qty = Number(materialOrQty) || 0;
+    min = Number(maybeMin) || 0;
+  }
   if (qty <= 0) {
     return `<span class="status-pill status-pill--danger">Zerado</span>`;
   }

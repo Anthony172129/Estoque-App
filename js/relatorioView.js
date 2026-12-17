@@ -6,13 +6,10 @@ import { ICONS } from './icons.js';
 import { hasPermission } from './roles.js';
 import {
   getCategoriasByEscopo,
-  resolveItemCategoria,
-  resolveItemSubcategoria,
   renderCategoriaSubcategoriaCell,
 } from './categoriasUi.js';
 import {
   escapeHtml,
-  normalizeSearchText,
   formatNumber,
   formatCurrency,
   formatDateTime,
@@ -35,18 +32,6 @@ function toLocalDateKey(value) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-function isTuboMaterial(mat, matCategorias) {
-  if (!mat) return false;
-  const cat = resolveItemCategoria(mat, matCategorias);
-  const sub = resolveItemSubcategoria(mat, matCategorias);
-  const text = normalizeSearchText(
-    `${mat.nome || ''} ${mat.categoria || ''} ${mat.localizacao || ''} ${
-      cat ? cat.nome : ''
-    } ${sub ? sub.nome : ''}`
-  );
-  return text.includes('tubo');
-}
-
 export function renderRelatorioView(container, ctx, slideDirection = null) {
   const { state, onRefresh, onNavigate } = ctx;
   const validTabs = ['materiais', 'epis', 'tubos'];
@@ -55,14 +40,14 @@ export function renderRelatorioView(container, ctx, slideDirection = null) {
     : 'materiais';
 
   const todayStr = toLocalDateKey(new Date());
-  const matCategorias = getCategoriasByEscopo(state.categorias, 'material');
-  const tubosList = (state.materiais || []).filter((m) => isTuboMaterial(m, matCategorias));
+  const tuboCategorias = getCategoriasByEscopo(state, 'tubo');
+  const tubosList = state.tubos || [];
 
   let bodyMarkup = '';
   if (activeTab === 'epis') {
     bodyMarkup = renderRelatorioEpisMarkup(state, todayStr);
   } else if (activeTab === 'tubos') {
-    bodyMarkup = renderRelatorioTubosMarkup(state, todayStr, matCategorias, tubosList);
+    bodyMarkup = renderRelatorioTubosMarkup(state, todayStr, tuboCategorias, tubosList);
   } else {
     bodyMarkup = renderRelatorioMateriaisMarkup(state, todayStr);
   }
@@ -158,7 +143,20 @@ export function renderRelatorioView(container, ctx, slideDirection = null) {
   if (goEpi) goEpi.addEventListener('click', () => onNavigate('epi'));
 
   const goEstoque = document.getElementById('btn-rel-ir-estoque');
-  if (goEstoque) goEstoque.addEventListener('click', () => onNavigate('estoque'));
+  if (goEstoque) {
+    goEstoque.addEventListener('click', () => {
+      state.estoqueAreaTab = 'materiais';
+      onNavigate('estoque');
+    });
+  }
+
+  const goTubos = document.getElementById('btn-rel-ir-tubos');
+  if (goTubos) {
+    goTubos.addEventListener('click', () => {
+      state.estoqueAreaTab = 'tubos';
+      onNavigate('estoque');
+    });
+  }
 }
 
 // ============================================================================
@@ -586,67 +584,64 @@ function renderRelatorioEpisMarkup(state, todayStr) {
 // ABA 3: TUBOS
 // ============================================================================
 
-function renderRelatorioTubosMarkup(state, todayStr, matCategorias, tubosList) {
-  const tuboIds = new Set(tubosList.map((m) => m.id));
-  const saldoTotal = tubosList.reduce((acc, m) => acc + (Number(m.quantidade_atual) || 0), 0);
-  const tubosBaixo = tubosList.filter(
-    (m) => Number(m.quantidade_atual) > 0 && Number(m.quantidade_atual) <= Number(m.quantidade_minima || 0)
-  ).length;
-  const tubosZerado = tubosList.filter((m) => Number(m.quantidade_atual) <= 0).length;
+function renderRelatorioTubosMarkup(state, todayStr, tuboCategorias, tubosList) {
+  const allMovs = state.tuboMovimentacoes || [];
+  const entradasTubos = allMovs.filter((m) => m.tipo === 'entrada');
+  const saidasTubos = allMovs.filter((m) => m.tipo === 'saida');
 
-  const entradasTubos = (state.movimentacoes || []).filter(
-    (e) => e.tipo === 'entrada' && tuboIds.has(e.material_id)
-  );
+  const saldoTotal = tubosList.reduce((acc, t) => acc + (Number(t.quantidade_atual) || 0), 0);
+  const tubosBaixo = tubosList.filter(
+    (t) =>
+      Number(t.quantidade_atual) > 0 &&
+      Number(t.estoque_minimo || 0) > 0 &&
+      Number(t.quantidade_atual) <= Number(t.estoque_minimo || 0)
+  ).length;
+  const tubosZerado = tubosList.filter((t) => Number(t.quantidade_atual) <= 0).length;
+
   const entradasTubosHoje = entradasTubos.filter(
     (e) => toLocalDateKey(e.data_movimentacao) === todayStr
   );
-
-  const saidasTubosEventos = [];
-  (state.saidas || []).forEach((nota) => {
-    const itensTubo = (nota.itens || []).filter((it) => tuboIds.has(it.material_id));
-    if (itensTubo.length === 0) return;
-    itensTubo.forEach((it) => {
-      const mat = it.material || tubosList.find((m) => m.id === it.material_id) || {};
-      saidasTubosEventos.push({
-        date: nota.data_saida,
-        created_at: nota.created_at,
-        numero: nota.numero,
-        kind: 'saida',
-        title: `-${formatNumber(it.quantidade)} ${mat.unidade || 'un'} ${mat.nome || 'Item'}`,
-        marca: mat.marca || null,
-        detail: `${formatNotaNumero(nota.numero)} • ${
-          (nota.funcionario && nota.funcionario.nome) || 'Colaborador'
-        }`,
-      });
-    });
-  });
-
-  const saidasTubosHoje = saidasTubosEventos.filter(
-    (ev) => toLocalDateKey(ev.date) === todayStr
+  const saidasTubosHoje = saidasTubos.filter(
+    (s) => toLocalDateKey(s.data_movimentacao) === todayStr
   );
 
-  const movsRecentes = [
-    ...saidasTubosEventos,
-    ...entradasTubos.map((e) => {
-      const mat = e.material || tubosList.find((m) => m.id === e.material_id) || {};
+  const movsRecentes = allMovs
+    .map((m) => {
+      const t = m.tubo || tubosList.find((x) => x.id === m.tubo_id) || {};
+      const isIn = m.tipo === 'entrada';
       return {
-        date: e.data_movimentacao,
-        created_at: e.created_at,
-        numero: 0,
-        kind: 'entrada',
-        title: `+${formatNumber(e.quantidade)} ${mat.unidade || 'un'} ${mat.nome || 'Item'}`,
-        marca: mat.marca || null,
-        detail: e.fornecedor || 'Entrada no estoque',
+        date: m.data_movimentacao || m.created_at,
+        created_at: m.created_at,
+        kind: m.tipo,
+        title: `${isIn ? '+' : '-'}${formatNumber(m.quantidade)} ${t.unidade || 'un'} ${
+          t.nome || 'Item'
+        }`,
+        marca: t.marca || null,
+        detail: isIn
+          ? m.fornecedor || m.observacao || 'Entrada no estoque de tubos'
+          : (m.funcionario && m.funcionario.nome) || m.observacao || 'Saída de tubos',
       };
-    }),
-  ]
+    })
     .sort((a, b) => compareByDateTimeDesc(a, b, 'date'))
-    .slice(0, 30);
+    .slice(0, 40);
 
   return `
+    ${
+      !state.tubosSchemaReady
+        ? `
+      <div class="demo-banner" style="border-radius: var(--radius-md); border: 1px solid var(--border); margin-bottom: 12px;">
+        <div class="demo-banner__text">
+          <span class="demo-banner__dot"></span>
+          <span>Execute o SQL <code>supabase/migration_estoque_tubos.sql</code> no Supabase para ativar o Estoque e Relatório de Tubos.</span>
+        </div>
+      </div>
+    `
+        : ''
+    }
+
     <div class="metrics-strip">
       <div class="metric-card">
-        <span class="metric-card__label">Itens de Tubos</span>
+        <span class="metric-card__label">Tubos Cadastrados</span>
         <strong class="metric-card__value mono">${tubosList.length}</strong>
       </div>
       <div class="metric-card">
@@ -666,7 +661,7 @@ function renderRelatorioTubosMarkup(state, todayStr, matCategorias, tubosList) {
     <div class="settings-grid">
       <div class="panel panel--padded settings-span-2">
         <div class="section-head">
-          <h2>Resumo — Tubos</h2>
+          <h2>Resumo — Estoque de Tubos</h2>
         </div>
         <div class="report-list">
           <div class="report-row">
@@ -679,12 +674,17 @@ function renderRelatorioTubosMarkup(state, todayStr, matCategorias, tubosList) {
           </div>
           <div class="report-row">
             <span class="cell-secondary">Total de saídas registradas</span>
-            <strong class="mono">${saidasTubosEventos.length}</strong>
+            <strong class="mono">${saidasTubos.length}</strong>
           </div>
           <div class="report-row">
             <span class="cell-secondary">Total de entradas registradas</span>
             <strong class="mono">${entradasTubos.length}</strong>
           </div>
+        </div>
+        <div style="margin-top: 14px;">
+          <button type="button" class="btn btn--secondary btn--sm" id="btn-rel-ir-tubos">
+            Abrir Estoque de Tubos
+          </button>
         </div>
       </div>
 
@@ -697,8 +697,8 @@ function renderRelatorioTubosMarkup(state, todayStr, matCategorias, tubosList) {
             ? `
           <div class="empty-state">
             <div class="empty-state__icon">${ICONS.estoque}</div>
-            <h3>Nenhum item de Tubos encontrado</h3>
-            <p>Itens cadastrados com categoria, subcategoria, área ou nome contendo "Tubos" aparecerão automaticamente neste relatório.</p>
+            <h3>Nenhum item cadastrado no Estoque de Tubos</h3>
+            <p>Cadastre itens na aba <strong>Estoque → Tubos</strong> para visualizar aqui.</p>
           </div>
         `
             : `
@@ -706,7 +706,7 @@ function renderRelatorioTubosMarkup(state, todayStr, matCategorias, tubosList) {
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>Material</th>
+                  <th>Tubo / Item</th>
                   <th>Categoria</th>
                   <th class="col-num">Disponível</th>
                   <th class="col-num hide-sm">Mínimo</th>
@@ -731,18 +731,15 @@ function renderRelatorioTubosMarkup(state, todayStr, matCategorias, tubosList) {
                           : ''
                       }
                     </td>
-                    <td>${renderCategoriaSubcategoriaCell(item, matCategorias)}</td>
+                    <td>${renderCategoriaSubcategoriaCell(item, tuboCategorias, 'Geral')}</td>
                     <td class="col-num mono">
                       <strong>${escapeHtml(formatNumber(item.quantidade_atual))}</strong>
                       <span class="unit-label">${escapeHtml(item.unidade || 'un')}</span>
                     </td>
                     <td class="col-num mono hide-sm cell-secondary">
-                      ${escapeHtml(formatNumber(item.quantidade_minima))}
+                      ${escapeHtml(formatNumber(item.estoque_minimo))}
                     </td>
-                    <td>${renderStockStatusBadge(
-                      item.quantidade_atual,
-                      item.quantidade_minima
-                    )}</td>
+                    <td>${renderStockStatusBadge(item)}</td>
                   </tr>
                 `
                   )
@@ -764,7 +761,7 @@ function renderRelatorioTubosMarkup(state, todayStr, matCategorias, tubosList) {
           <div class="empty-state">
             <div class="empty-state__icon">${ICONS.relatorio}</div>
             <h3>Sem movimentações de Tubos</h3>
-            <p>Entradas e saídas de itens da área de Tubos aparecerão aqui.</p>
+            <p>Entradas e saídas lançadas no Estoque de Tubos aparecerão aqui.</p>
           </div>
         `
             : `

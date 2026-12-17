@@ -4281,7 +4281,7 @@ function openSaidaEpiFormModal(
     return;
   }
 
-  const epiCats = getCategoriasByEscopo(state.categorias, 'epi');
+  const epiCats = getCategoriasByEscopo(state, 'epi');
   const existingIds = new Set(
     isEdit ? (existingNota.itens || []).map((i) => i.epi_id) : []
   );

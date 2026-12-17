@@ -23,9 +23,13 @@ import {
 // RESOLUÇÃO E FILTRAGEM DE ITENS POR CATEGORIA / SUBCATEGORIA
 // ============================================================================
 
-export function getCategoriasByEscopo(state, escopo) {
-  const target = escopo === 'epi' ? 'epi' : 'material';
-  return (state.categorias || []).filter((c) => c.escopo === target);
+export function getCategoriasByEscopo(stateOrList, escopo) {
+  const target =
+    escopo === 'epi' ? 'epi' : escopo === 'tubo' ? 'tubo' : 'material';
+  const list = Array.isArray(stateOrList)
+    ? stateOrList
+    : (stateOrList && stateOrList.categorias) || [];
+  return list.filter((c) => c.escopo === target);
 }
 
 export function resolveItemCategoria(item, categorias) {
@@ -497,7 +501,12 @@ export function openCategoriaModal({
   onSaved = null,
 }) {
   const isEdit = Boolean(existing);
-  const escopoLabel = escopo === 'epi' ? 'SMS (EPIs)' : 'Estoque (Materiais)';
+  const escopoLabel =
+    escopo === 'epi'
+      ? 'SMS (EPIs)'
+      : escopo === 'tubo'
+      ? 'Estoque (Tubos)'
+      : 'Estoque (Materiais)';
 
   // Lista local de subcategorias (para edição ao vivo ou pré-cadastro ao criar categoria nova)
   let subList = isEdit
@@ -526,6 +535,8 @@ export function openCategoriaModal({
             placeholder="${
               escopo === 'epi'
                 ? 'Ex: Proteção Auditiva, Calçados, Luvas...'
+                : escopo === 'tubo'
+                ? 'Ex: PVC, Ferro Fundido, Conexões, Vedações...'
                 : 'Ex: Ferramentas, Elétrica, Hidráulica...'
             }"
             value="${escapeHtml(existing ? existing.nome : '')}"
