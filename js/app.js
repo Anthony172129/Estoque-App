@@ -126,6 +126,7 @@ const state = {
   producaoEstoqueSubTab: 'materiais', // 'materiais' | 'epis'
   estoqueSubTab: 'materiais', // 'materiais' | 'entradas'
   epiSubTab: 'catalogo', // 'catalogo' | 'kits' | 'saidas' | 'gastos'
+  relatorioSubTab: 'materiais', // 'materiais' | 'epis' | 'tubos'
   sidenavExpanded: localStorage.getItem(SIDENAV_EXPANDED_KEY) === 'true',
   mobileNavOpen: false,
   loading: false,
@@ -386,6 +387,7 @@ function parseRouteFromHash() {
   const hash = (window.location.hash || '').replace(/^#\/?/, '').trim();
   if (hash === 'colaboradores') return 'funcionarios';
   if (hash === 'sms') return 'epi';
+  if (hash === 'relatorios') return 'relatorio';
   const valid = [
     'saidas',
     'producao',
@@ -847,11 +849,11 @@ function renderApp() {
 
         <nav class="sidenav__nav">
           ${renderNavItem('saidas', 'Saídas', ICONS.saidas)}
-          ${canSeeProducao ? renderNavItem('producao', 'Produção', ICONS.producao) : ''}
           ${renderNavItem('estoque', 'Estoque', ICONS.estoque)}
+          ${canSeeProducao ? renderNavItem('producao', 'Produção', ICONS.producao) : ''}
           ${canSeeEpi ? renderNavItem('epi', 'SMS', ICONS.epi) : ''}
           ${renderNavItem('funcionarios', 'Colaboradores', ICONS.funcionarios)}
-          ${renderNavItem('relatorio', 'Relatório', ICONS.relatorio)}
+          ${renderNavItem('relatorio', 'Relatórios', ICONS.relatorio)}
         </nav>
 
         <div class="sidenav__footer">
@@ -966,7 +968,7 @@ function getRouteTitle(route) {
     case 'funcionarios':
       return 'Colaboradores';
     case 'relatorio':
-      return 'Relatório';
+      return 'Relatórios';
     case 'configuracoes':
       return 'Configurações';
     default:
