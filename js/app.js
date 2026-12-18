@@ -2357,28 +2357,18 @@ function renderSaidasView(container, slideDirection = null) {
             icon: ICONS.camera,
             onClick: () => openAssinarFotoModal(nota, { mode: 'photo' }),
           },
-          {
-            label: 'Editar',
-            icon: ICONS.edit,
-            shortcut: 'F3',
-            disabled: Boolean(nota.legacy),
-            onClick: () => openEditNotaSaida(nota),
-          },
-          ...(nota.continua && !nota.finalizada && !nota.legacy
-            ? [
-                {
-                  label: 'Mover para Assinadas',
-                  icon: ICONS.undo,
-                  onClick: () => openConfirmarContinuaModal(nota, false),
-                },
-              ]
-            : []),
           ...(nota.finalizada && !nota.legacy
             ? [
                 {
-                  label: 'Ajustar devolução',
-                  icon: ICONS.undo,
+                  label: 'Editar devolução (o que voltou)',
+                  icon: ICONS.edit,
+                  shortcut: 'F3',
                   onClick: () => openDevolucaoNotaModal(nota),
+                },
+                {
+                  label: 'Editar itens / colaborador',
+                  icon: ICONS.receipt,
+                  onClick: () => openEditNotaSaida(nota, { forceFullEdit: true }),
                 },
                 {
                   label: 'Reabrir para Assinadas',
@@ -2386,7 +2376,24 @@ function renderSaidasView(container, slideDirection = null) {
                   onClick: () => openConfirmarReabrirNotaModal(nota),
                 },
               ]
-            : []),
+            : [
+                {
+                  label: 'Editar',
+                  icon: ICONS.edit,
+                  shortcut: 'F3',
+                  disabled: Boolean(nota.legacy),
+                  onClick: () => openEditNotaSaida(nota),
+                },
+                ...(nota.continua && !nota.finalizada && !nota.legacy
+                  ? [
+                      {
+                        label: 'Mover para Assinadas',
+                        icon: ICONS.undo,
+                        onClick: () => openConfirmarContinuaModal(nota, false),
+                      },
+                    ]
+                  : []),
+              ]),
           ...(canDelete
             ? [
                 { divider: true },
@@ -4868,13 +4875,19 @@ function openEntradaFormModal({ availableMateriais, preselectedMaterialId = '' }
   });
 }
 
-function openEditNotaSaida(nota) {
+function openEditNotaSaida(nota, options = {}) {
   if (!nota) return;
   if (nota.legacy) {
     showToast(
       'Execute o SQL supabase/migration_notas_saida.sql no Supabase para editar notas.',
       'warning'
     );
+    return;
+  }
+
+  // Em notas já finalizadas (aba Finalizadas), editar abre o ajuste de devolução (o que voltou ou não)
+  if (nota.finalizada && !(options && options.forceFullEdit)) {
+    openDevolucaoNotaModal(nota);
     return;
   }
 
@@ -7197,6 +7210,24 @@ function openDevolucaoNotaModal(nota) {
                             required
                           />
                         </div>
+                        <div class="row-actions" style="align-self: flex-end;">
+                          <button
+                            type="button"
+                            class="btn btn--xs btn--soft-success"
+                            data-dev-fill-item="${idx}"
+                            title="Marcar este item como totalmente devolvido"
+                          >
+                            Voltou tudo
+                          </button>
+                          <button
+                            type="button"
+                            class="btn btn--xs btn--soft-neutral"
+                            data-dev-zero-item="${idx}"
+                            title="Marcar este item como não devolvido / consumido"
+                          >
+                            Não voltou
+                          </button>
+                        </div>
                         <div class="devolucao-row__status" data-dev-status></div>
                       </div>
                     </div>
@@ -7230,7 +7261,18 @@ function openDevolucaoNotaModal(nota) {
         <div id="devolucao-feedback" class="form-feedback"></div>
 
         <div class="modal__footer modal__footer--split nota-split__footer">
-          <button type="button" class="btn btn--secondary" id="devolucao-cancel">Cancelar</button>
+          <div class="row-actions">
+            <button type="button" class="btn btn--secondary" id="devolucao-cancel">Cancelar</button>
+            ${
+              alreadyFinalizada
+                ? `
+              <button type="button" class="btn btn--ghost" id="devolucao-edit-full" title="Editar colaborador, data ou lista de materiais da nota">
+                Editar itens / dados
+              </button>
+            `
+                : ''
+            }
+          </div>
           <div class="row-actions">
             ${
               !alreadyFinalizada
@@ -7251,6 +7293,12 @@ function openDevolucaoNotaModal(nota) {
     `,
     onMount(modal) {
       modal.querySelector('#devolucao-cancel').addEventListener('click', () => closeModal());
+      const editFullBtn = modal.querySelector('#devolucao-edit-full');
+      if (editFullBtn) {
+        editFullBtn.addEventListener('click', () =>
+          openEditNotaSaida(nota, { forceFullEdit: true })
+        );
+      }
       const rows = Array.from(modal.querySelectorAll('.devolucao-row'));
       const inspectorEl = modal.querySelector('#devolucao-inspector');
       const partialBtn = modal.querySelector('#devolucao-save-partial');
@@ -7332,7 +7380,28 @@ function openDevolucaoNotaModal(nota) {
       };
 
       rows.forEach((row) => {
-        row.querySelector('.dev-qty-input').addEventListener('input', refreshStatuses);
+        const inp = row.querySelector('.dev-qty-input');
+        inp.addEventListener('input', refreshStatuses);
+
+        const fillBtn = row.querySelector('[data-dev-fill-item]');
+        if (fillBtn) {
+          fillBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            inp.value = row.dataset.devSaida;
+            selectDevRow(row);
+            refreshStatuses();
+          });
+        }
+
+        const zeroBtn = row.querySelector('[data-dev-zero-item]');
+        if (zeroBtn) {
+          zeroBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            inp.value = '0';
+            selectDevRow(row);
+            refreshStatuses();
+          });
+        }
       });
 
       modal.querySelector('#btn-devolver-tudo').addEventListener('click', () => {
@@ -7390,6 +7459,8 @@ function openDevolucaoNotaModal(nota) {
           showToast(
             shouldFinalize
               ? `Nota ${formatNotaNumero(nota.numero)} finalizada e enviada para a aba Finalizadas!`
+              : alreadyFinalizada
+              ? `Devolução da Nota ${formatNotaNumero(nota.numero)} atualizada e estoque ajustado!`
               : `Devolução parcial da Nota ${formatNotaNumero(nota.numero)} salva e estoque atualizado!`,
             'success'
           );
